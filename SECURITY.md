@@ -7,7 +7,7 @@ currently being supported with security updates.
 
 | Version | Supported          |
 | ------- | ------------------ |
-| *_current.x   | :white_check_mark: |
+| 1.4.x | :white_check_mark: |
 | 1.x   | :white_check_mark: |
 
 

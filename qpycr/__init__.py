@@ -26,7 +26,7 @@ Usage:
         df = import_rdml("data.rdml")  # uses built-in XML parsing
 """
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 __author__ = "Sean D. Moore"
 __email__ = "sean.moore@ucf.edu"
 __license__ = "MIT"

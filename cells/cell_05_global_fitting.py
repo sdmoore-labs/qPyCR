@@ -12,7 +12,7 @@ Purpose:
 Inputs:
 - shifted_data: Dictionary with shifted fluorescence data (prev and current values) from Cell-4.
 - columns_to_fit: List of column names to process from Cell-2.
-- adjustment_types: Dictionary mapping each column to adjustment type from Cell-3 ('exponential', 'linear_shift', or 'linear_tilt').
+- adjustment_types: Dictionary mapping each column to adjustment type from Cell-3 ('exponential', 'window_tilt', 'window_shift', 'linear_shift', or 'linear_tilt').
 - file_path: String, path to the qPCR data file from Cell-1.
 - debug_flag: True or False, indicating Debug mode (from Cell-1).
 - debug_display_flag: True or False, indicating Debug plot display (from Cell-1).

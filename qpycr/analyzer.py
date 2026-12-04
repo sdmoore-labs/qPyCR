@@ -15,6 +15,8 @@ from scipy.optimize import leastsq, minimize_scalar
 from typing import Dict, List, Optional, Tuple, Union
 from pathlib import Path
 
+from .baseline import apply_baseline_correction
+
 
 class QPCRAnalyzer:
     """
@@ -31,7 +33,9 @@ class QPCRAnalyzer:
     
     def __init__(self, eval_flag: bool = False, debug_flag: bool = False, 
                  output_dir: str = "outputs", verbose: bool = True,
-                 adjust_baseline: bool = True):
+                 adjust_baseline: bool = True,
+                 apply_baseline_tilt: bool = True,
+                 use_baseline_window: bool = True):
         """
         Initialize the QPCR analyzer.
         
@@ -42,6 +46,10 @@ class QPCRAnalyzer:
             verbose: Print progress messages
             adjust_baseline: Apply baseline correction (default True).
                            Set to False when providing pre-adjusted data.
+            apply_baseline_tilt: When adjusting, remove slope+intercept (True)
+                           or shift-only (False). Default True.
+            use_baseline_window: Use the v1.4 baseline-window Theil-Sen fallback
+                           when exponential fit fails (default True).
         """
         self.eval_flag = eval_flag
         self.debug_flag = debug_flag
@@ -49,6 +57,8 @@ class QPCRAnalyzer:
         self.output_dir = output_dir
         self.verbose = verbose
         self.adjust_baseline = adjust_baseline
+        self.apply_baseline_tilt = apply_baseline_tilt
+        self.use_baseline_window = use_baseline_window
         
         # Create output directory
         os.makedirs(self.output_dir, exist_ok=True)
@@ -161,49 +171,32 @@ class QPCRAnalyzer:
             print(f"Samples: {', '.join(self.columns_to_fit)}")
     
     def _baseline_correction(self):
-        """Cell 3: Estimate and subtract background signal."""
+        """Cell 3: Estimate and subtract background signal (v1.4 improved baseline)."""
         if self.verbose:
             print("\n--- Baseline correction ---")
-        
-        self.df_adjusted = self.df.copy()
-        self.adjustment_types = {}
-        self.amplification_flags = {}
-        self.initial_backgrounds = {}
-        
-        # Check if baseline adjustment should be skipped
-        if not self.adjust_baseline:
-            if self.verbose:
-                print("Baseline adjustment BYPASSED (adjust_baseline=False)")
-                print("Data passed through unchanged. Use this when providing pre-adjusted data.")
-            for col in self.columns_to_fit:
-                self.initial_backgrounds[col] = 0.0
-                self.adjustment_types[col] = 'none'
-                # Check for amplification (still useful even for pre-adjusted data)
-                data = self.df_adjusted[col].values
-                max_val = np.max(data)
-                min_val = np.min(data[:min(5, len(data) // 4)])
-                self.amplification_flags[col] = max_val > min_val * 2
-            return
-        
-        for col in self.columns_to_fit:
-            data = self.df[col].values.astype(float)  # Ensure float dtype
-            cycles = np.arange(1, len(data) + 1)
-            
-            # Simple baseline: use minimum of first few cycles
-            early_cycles = min(5, len(data) // 4)
-            baseline = np.min(data[:early_cycles])
-            
-            self.df_adjusted[col] = data - baseline
-            self.initial_backgrounds[col] = baseline
-            self.adjustment_types[col] = 'linear_shift'
-            
-            # Check for amplification
-            max_val = np.max(self.df_adjusted[col])
-            self.amplification_flags[col] = max_val > baseline * 2
-        
+
+        result = apply_baseline_correction(
+            self.df,
+            self.columns_to_fit,
+            adjust_baseline=self.adjust_baseline,
+            apply_baseline_tilt=self.apply_baseline_tilt,
+            use_baseline_window=self.use_baseline_window,
+            verbose=self.verbose,
+        )
+        self.df_adjusted = result['df_adjusted']
+        self.initial_backgrounds = result['initial_backgrounds']
+        self.adjustment_types = result['adjustment_types']
+        self.background_params = result['background_params']
+        self.amplification_flags = result['amplification_flags']
+        self.snr_details = result['snr_details']
+        self.cycle_values = result['cycle_values']
+
         if self.verbose:
-            amplified = sum(self.amplification_flags.values())
-            print(f"Baseline corrected: {amplified}/{len(self.columns_to_fit)} samples show amplification")
+            amplified = sum(1 for v in self.amplification_flags.values() if v)
+            print(
+                f"Baseline corrected: {amplified}/{len(self.columns_to_fit)} "
+                f"samples show amplification"
+            )
     
     def _compute_shifted_data(self):
         """Cell 4: Compute shifted fluorescence data for PCR model."""
@@ -500,7 +493,9 @@ class QPCRAnalyzer:
 
 def analyze(file_path: Union[str, Path], eval_flag: bool = False, 
             debug_flag: bool = False, output_dir: str = "outputs",
-            verbose: bool = True, adjust_baseline: bool = True) -> pd.DataFrame:
+            verbose: bool = True, adjust_baseline: bool = True,
+            apply_baseline_tilt: bool = True,
+            use_baseline_window: bool = True) -> pd.DataFrame:
     """
     Convenience function to run qPCR analysis.
     
@@ -512,6 +507,8 @@ def analyze(file_path: Union[str, Path], eval_flag: bool = False,
         verbose: Print progress messages
         adjust_baseline: Apply baseline correction (default True).
                         Set to False when providing pre-adjusted data.
+        apply_baseline_tilt: Remove slope+intercept (True) or shift-only (False).
+        use_baseline_window: Use v1.4 baseline-window fallback when exponential fails.
         
     Returns:
         DataFrame containing final analysis results
@@ -528,6 +525,8 @@ def analyze(file_path: Union[str, Path], eval_flag: bool = False,
         debug_flag=debug_flag,
         output_dir=output_dir,
         verbose=verbose,
-        adjust_baseline=adjust_baseline
+        adjust_baseline=adjust_baseline,
+        apply_baseline_tilt=apply_baseline_tilt,
+        use_baseline_window=use_baseline_window,
     )
     return analyzer.analyze(file_path)
