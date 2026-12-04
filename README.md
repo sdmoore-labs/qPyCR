@@ -119,11 +119,14 @@ Is also generates the max/KD ratio for reaction performance evaluation described
 
 ## Citation
 
-Manuscript pending. If you use this software, please cite this repository for now:
+If you use this software, please cite:
+
+> Moore SD (2026) qPyCR: A qPCR Data Analyzer for Template Quantification and the Detection of Performance Outliers.
+> bioRxiv. [https://www.biorxiv.org/content/10.64898/2026.10.08.757329v1](https://www.biorxiv.org/content/10.64898/2026.10.08.757329v1)
+
+You may also cite this repository:
 
 - qPyCR (repository): [https://github.com/sdmoore-labs/qpycr](https://github.com/sdmoore-labs/qpycr)
-
-We will update this section with the formal paper citation once available.
 
 ## License
 
