@@ -41,6 +41,14 @@ Clone the repo and run `pip install -r requirements.txt`, then open the notebook
 
 
 
+## Changelog
+
+### v1.4.0 — Improved Baseline Adjustment
+
+- Cell‑3 / package baseline: exponential fit first (unchanged), then a new baseline‑window Theil‑Sen tilt (`window_tilt` / `window_shift`) with `rawmed` end rule, leading trim, and mean‑centered intercept; previous dynamic‑linear fallback retained when no window is found.
+- Defaults: `APPLY_BASELINE_TILT=True`, `USE_BASELINE_WINDOW=True`; plots use integer cycle ticks only.
+- **Pip note:** pushing this release to GitHub does not update installs from PyPI. Pip users get v1.4.0 only after a published package release (`pip install -U qpycr`).
+
 ## Alternative: Local Install via pip
 
 For command-line use without a notebook environment:
