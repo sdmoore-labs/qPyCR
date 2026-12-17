@@ -22,6 +22,8 @@ Inputs:
 Outputs:
 - df: DataFrame containing the qPCR fluorescence data, with index set to cycles starting at 1.
 - columns_to_fit: List of column names with fluorescence data to process in subsequent cells.
+- sample_targets: Dict mapping each fluorescence column → Target name (RDML/RDES when present;
+  `"unknown"` for generic CSV or missing target metadata). Does not alter the fluorescence DF shape.
 - (Optional, Debug): Save the raw data plot as a PNG file.
 """
 
@@ -40,14 +42,15 @@ except NameError:
 # ============ Format-specific loading functions ============
 
 def load_csv_data(file_path):
-    """Load standard CSV format (Cycle column + sample columns)."""
-    return pd.read_csv(file_path)
+    """Load standard CSV format (Cycle column + sample columns). Target metadata = unknown."""
+    return pd.read_csv(file_path), {}
 
 def load_rdes_data(file_path):
     """
     Load RDES (Real-time PCR Data Essential Spreadsheet) format.
     RDES has wells/samples as rows and cycles as columns.
     This function transposes to qPyCR format (cycles as rows, samples as columns).
+    Returns (DataFrame, sample_targets) where sample_targets maps column → Target (or "unknown").
     """
     print("Loading RDES format...")
     rdes_df = pd.read_csv(file_path, sep='\t')
@@ -76,11 +79,22 @@ def load_rdes_data(file_path):
         if rdes_df['Sample'].duplicated().any() and 'Well' in rdes_df.columns:
             sample_names = [f"{s}_{w}" for s, w in zip(rdes_df['Sample'], rdes_df['Well'])]
         else:
-            sample_names = rdes_df['Sample'].values
+            sample_names = list(rdes_df['Sample'].values)
     elif 'Well' in rdes_df.columns:
-        sample_names = rdes_df['Well'].values
+        sample_names = list(rdes_df['Well'].values)
     else:
         sample_names = [f"Sample_{i}" for i in range(len(rdes_df))]
+    sample_names = [str(s) for s in sample_names]
+
+    # Carry Target column when present (does not change fluorescence DF shape)
+    if 'Target' in rdes_df.columns:
+        targets = [
+            str(t).strip() if pd.notna(t) and str(t).strip() else 'unknown'
+            for t in rdes_df['Target']
+        ]
+    else:
+        targets = ['unknown'] * len(sample_names)
+    sample_targets = dict(zip(sample_names, targets))
     
     # Extract fluorescence data and transpose (samples as rows → samples as columns)
     fluor_data = rdes_df[cycle_col_names].values.T
@@ -91,11 +105,13 @@ def load_rdes_data(file_path):
     
     print(f"RDES import: {len(output_df)} cycles, {len(output_df.columns)} samples")
     print(f"Cycle range: {min(cycle_numbers)} to {max(cycle_numbers)}")
+    n_known = sum(1 for t in sample_targets.values() if t != 'unknown')
+    print(f"Targets: {n_known}/{len(sample_targets)} samples have Target metadata")
     
     # Reset index to make Cycle a column (for consistency with CSV loading)
     output_df = output_df.reset_index()
     
-    return output_df
+    return output_df, sample_targets
 
 def load_rdml_data(file_path):
     """
@@ -104,6 +120,7 @@ def load_rdml_data(file_path):
     
     Column names use the well/react ID (unique per reaction) rather than 
     sample names (which may have replicates with the same name).
+    Returns (DataFrame, sample_targets) mapping each column → <tar> id (or "unknown").
     """
     print("Loading RDML format...")
     
@@ -114,6 +131,7 @@ def load_rdml_data(file_path):
     ns = {'rdml': 'http://www.rdml.org'}
     
     wells_data = {}
+    sample_targets = {}
     max_cycles = 0
     min_cycles = float('inf')
     
@@ -148,7 +166,7 @@ def load_rdml_data(file_path):
                         datas = react.findall('rdml:data', ns)
                         
                         for data in datas:
-                            # Get target reference (for multiplexed wells)
+                            # Get target reference (always retained in sample_targets)
                             tar_elem = data.find('rdml:tar', ns)
                             target = tar_elem.get('id') if tar_elem is not None else ''
                             
@@ -157,7 +175,7 @@ def load_rdml_data(file_path):
                             if len(datas) > 1 and target:
                                 well_name = f"{react_id}_{target}"
                             else:
-                                well_name = react_id
+                                well_name = str(react_id)
                             
                             # Get amplification data points
                             adps = data.findall('rdml:adp', ns)
@@ -179,6 +197,7 @@ def load_rdml_data(file_path):
                             
                             if cycles:
                                 wells_data[well_name] = {'cycles': cycles, 'fluor': fluor}
+                                sample_targets[well_name] = target if target else 'unknown'
                                 max_cycles = max(max_cycles, max(cycles))
                                 min_cycles = min(min_cycles, min(cycles))
         
@@ -199,28 +218,33 @@ def load_rdml_data(file_path):
     
     print(f"RDML import: {len(output_df)} cycles (range {min_cycles}-{max_cycles}), {len(output_df.columns)} wells")
     print(f"Wells: {', '.join(list(output_df.columns)[:5])}{'...' if len(output_df.columns) > 5 else ''}")
+    n_known = sum(1 for t in sample_targets.values() if t != 'unknown')
+    print(f"Targets: {n_known}/{len(sample_targets)} wells have Target metadata")
     
     # Reset index to make Cycle a column
     output_df = output_df.reset_index()
     
-    return output_df
+    return output_df, sample_targets
 
 # ============ Load data based on detected format ============
 
 try:
     if file_format == 'csv':
-        df = load_csv_data(file_path)
+        df, sample_targets = load_csv_data(file_path)
     elif file_format == 'rdes':
-        df = load_rdes_data(file_path)
+        df, sample_targets = load_rdes_data(file_path)
     elif file_format == 'rdml':
-        df = load_rdml_data(file_path)
+        df, sample_targets = load_rdml_data(file_path)
     else:
         print(f"Unknown format '{file_format}', attempting CSV load...")
-        df = load_csv_data(file_path)
+        df, sample_targets = load_csv_data(file_path)
 except FileNotFoundError:
     raise FileNotFoundError(f"Data file not found at {file_path}. Please check the file path and ensure it exists.")
 except Exception as e:
     raise Exception(f"Error loading data file: {e}")
+
+# Normalize target map keys to strings (column names may be int-like)
+sample_targets = {str(k): (v if v else 'unknown') for k, v in (sample_targets or {}).items()}
 
 # Validate the DataFrame
 if df.empty:
@@ -291,6 +315,10 @@ if invalid_columns:
 if not columns_to_fit:
     raise ValueError("No valid numeric columns found for fluorescence data. Please check the data file for numeric fluorescence values.")
 
+# Ensure every fluorescence column has a Target entry (CSV → all "unknown")
+for col in columns_to_fit:
+    sample_targets.setdefault(str(col), 'unknown')
+
 # Check for missing data
 if df[columns_to_fit].isna().any().any():
     raise ValueError("Data contains missing values (NaN). Please clean the dataset or replace missing values.")
@@ -299,6 +327,8 @@ if df[columns_to_fit].isna().any().any():
 print(f"\n--- Data Summary ---")
 print(f"Cycle range: {df.index.min()} to {df.index.max()} ({len(df)} total cycles)")
 print(f"Samples: {len(columns_to_fit)}")
+n_known_targets = sum(1 for col in columns_to_fit if sample_targets.get(str(col), 'unknown') != 'unknown')
+print(f"Targets known: {n_known_targets}/{len(columns_to_fit)} (others = 'unknown')")
 print("\nFirst 5 rows of loaded data:")
 print(df[columns_to_fit].head().to_string(index=True))
 print("\nMaximum Fluorescence per Sample (Across All Rows):")
@@ -359,4 +389,4 @@ if columns_to_fit:
 else:
     print("No columns to plot.")
 
-# Outputs: df, columns_to_fit
+# Outputs: df, columns_to_fit, sample_targets

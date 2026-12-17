@@ -2,9 +2,10 @@
 # Cell-11: Generate final analysis outputs for downstream plotting or analyses (e.g., delta methods)
 """
 Purpose:
-- Consolidate all key analysis results into a single CSV file for downstream analysis.
- - Include Cq values, seed, final max, final KD, and max/KD ratio.
-- Generate clean output suitable for spreadsheet analysis and delta method calculations.
+- Consolidate key analysis results into a single CSV file for downstream analysis.
+- Final columns (in order): Sample, Target, Amplification_Status, Max_KD_Ratio, Cq, Seed.
+  Target comes from RDML/RDES import metadata (sample_targets); generic CSV → "unknown".
+  Max and KD remain in Cell-5 outputs and are not repeated here (ratio only).
 - Always display results table and summary statistics (easy to copy from notebook or command line).
 
 Inputs:
@@ -12,6 +13,7 @@ Inputs:
 - seed_optimized_dict: Dictionary of seed values (from Cell-10).
 - fitted_params: Dictionary with final fitted parameters (from Cell-5).
 - columns_to_fit: List of column names to process (from Cell-2).
+- sample_targets: Dict mapping column → Target (from Cell-2); defaults to "unknown".
 - file_path: String, path to the qPCR data file (from Cell-1).
 - debug_flag: True or False, indicating Debug mode (from Cell-1).
 - eval_flag: True or False, indicating Evaluation mode (from Cell-1).
@@ -57,6 +59,13 @@ try:
 except NameError:
     raise NameError("Required variable (columns_to_fit) not defined. Please run Cell-2 first.")
 
+# Target metadata from Cell-2 (RDML/RDES); CSV → all "unknown"
+try:
+    sample_targets
+except NameError:
+    sample_targets = {}
+    print("Note: sample_targets not found; Target column will be 'unknown' for all samples.")
+
 # Verify inputs from Cell-1
 try:
     file_path, debug_flag, eval_flag, output_dir
@@ -66,58 +75,52 @@ except NameError:
 print("Generating final analysis outputs...")
 
 # Step 1: Compile final results
+# Column order: Sample, Target, Amplification_Status, Max_KD_Ratio, Cq, Seed
 final_results = {
     'Sample': [],
+    'Target': [],
     'Amplification_Status': [],
+    'Max_KD_Ratio': [],
     'Cq': [],
-    'Seed': [],
-    'Max': [],
-    'KD': [],
-    'Max_KD_Ratio': []
+    'Seed': []
 }
 
 for col in columns_to_fit:
     # Check amplification status
     has_amplification = amplification_flags.get(col, True)
-    
+    target_name = sample_targets.get(str(col), sample_targets.get(col, 'unknown')) or 'unknown'
+
     if not has_amplification:
         # Sample flagged as no substantial amplification
         final_results['Sample'].append(col)
+        final_results['Target'].append(target_name)
         final_results['Amplification_Status'].append('No substantial amplification')
+        final_results['Max_KD_Ratio'].append('N/A')
         final_results['Cq'].append('N/A')
         final_results['Seed'].append('N/A')
-        # Still report max_val and KD from model fit (useful for documentation)
-        max_val = fitted_params.get(col, {}).get('final_max_val', 'N/A')
-        KD = fitted_params.get(col, {}).get('final_KD', 'N/A')
-        final_results['Max'].append(f"{max_val:.2f}" if isinstance(max_val, (int, float)) else max_val)
-        final_results['KD'].append(f"{KD:.2f}" if isinstance(KD, (int, float)) else KD)
-        final_results['Max_KD_Ratio'].append('N/A')
         continue
-    
+
     # Get Cq value
     cq_val = cq_values.get(col, 'N/A')
-    
+
     # Get optimized seed
     seed_opt = seed_optimized_dict.get(col, 'N/A')
-    
-    # Get final parameters
+
+    # Max/KD ratio only (absolute Max and KD stay in Cell-5)
     max_val = fitted_params.get(col, {}).get('final_max_val', 'N/A')
     KD = fitted_params.get(col, {}).get('final_KD', 'N/A')
-    
-    # Calculate max_val/KD ratio
     if isinstance(max_val, (int, float)) and isinstance(KD, (int, float)) and KD != 0:
         ratio = max_val / KD
     else:
         ratio = 'N/A'
-    
+
     # Add to results
     final_results['Sample'].append(col)
+    final_results['Target'].append(target_name)
     final_results['Amplification_Status'].append('Amplified')
+    final_results['Max_KD_Ratio'].append(f"{ratio:.4f}" if isinstance(ratio, (int, float)) else ratio)
     final_results['Cq'].append(f"{cq_val:.4f}" if isinstance(cq_val, (int, float)) else cq_val)
     final_results['Seed'].append(f"{seed_opt:.4e}" if isinstance(seed_opt, (int, float)) else seed_opt)
-    final_results['Max'].append(f"{max_val:.2f}" if isinstance(max_val, (int, float)) else max_val)
-    final_results['KD'].append(f"{KD:.2f}" if isinstance(KD, (int, float)) else KD)
-    final_results['Max_KD_Ratio'].append(f"{ratio:.4f}" if isinstance(ratio, (int, float)) else ratio)
 
 # Create final DataFrame
 final_df = pd.DataFrame(final_results)
@@ -166,6 +169,7 @@ with open(csv_path, 'w') as f:
     f.write(f"# Samples with substantial amplification: {amplified_count}\n")
     f.write(f"# Samples with no substantial amplification: {non_amplified_count}\n")
     f.write(f"# Assigned threshold = {threshold_log_display} (Log10 fluorescence)\n")
+    f.write(f"# Columns: Sample, Target, Amplification_Status, Max_KD_Ratio, Cq, Seed\n")
     f.write(f"#\n")
     final_df.to_csv(f, index=False)
 
