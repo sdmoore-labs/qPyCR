@@ -5,7 +5,7 @@ The program accepts raw, unadjusted CSV inputs (not platform-corrected).
 Default output is a single:
 [Data_Name]--qPyCR_Analysis_Outputs--[Date/time].csv
 
-Contains: Amplification_Status, Cq, Seed, Max, KD, Max_KD_Ratio.
+Contains: Sample, Target, Amplification_Status, Max_KD_Ratio, Cq, Seed.
 
 See LICENSE and README for additional information.
 """

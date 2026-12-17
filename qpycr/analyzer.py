@@ -67,6 +67,7 @@ class QPCRAnalyzer:
         self.file_path = None
         self.df = None
         self.columns_to_fit = []
+        self.sample_targets = {}
         self.results = {}
         
     def analyze(self, file_path: Union[str, Path]) -> pd.DataFrame:
@@ -165,10 +166,22 @@ class QPCRAnalyzer:
         
         if not self.columns_to_fit:
             raise ValueError("No valid numeric columns found for fluorescence data.")
+
+        # CSV path: Target is unknown. RDML/RDES importers attach sample_targets on df.attrs
+        # when used programmatically; analyze() currently reads CSV only.
+        self.sample_targets = {
+            str(col): 'unknown' for col in self.columns_to_fit
+        }
+        attrs_targets = getattr(self.df, 'attrs', {}).get('sample_targets') or {}
+        for col, target in attrs_targets.items():
+            if str(col) in self.sample_targets and target:
+                self.sample_targets[str(col)] = target
         
         if self.verbose:
             print(f"Loaded {len(self.df)} cycles, {len(self.columns_to_fit)} samples")
             print(f"Samples: {', '.join(self.columns_to_fit)}")
+            n_known = sum(1 for t in self.sample_targets.values() if t != 'unknown')
+            print(f"Targets known: {n_known}/{len(self.sample_targets)}")
     
     def _baseline_correction(self):
         """Cell 3: Estimate and subtract background signal (v1.4 improved baseline)."""
@@ -409,29 +422,27 @@ class QPCRAnalyzer:
         if self.verbose:
             print("\n--- Generating final outputs ---")
         
+        # Column order: Sample, Target, Amplification_Status, Max_KD_Ratio, Cq, Seed
         final_results = {
             'Sample': [],
+            'Target': [],
             'Amplification_Status': [],
+            'Max_KD_Ratio': [],
             'Cq': [],
-            'Seed': [],
-            'Max': [],
-            'KD': [],
-            'Max_KD_Ratio': []
+            'Seed': []
         }
         
         for col in self.columns_to_fit:
             has_amplification = self.amplification_flags.get(col, True)
+            target_name = self.sample_targets.get(str(col), 'unknown') or 'unknown'
             
             if not has_amplification:
                 final_results['Sample'].append(col)
+                final_results['Target'].append(target_name)
                 final_results['Amplification_Status'].append('No substantial amplification')
+                final_results['Max_KD_Ratio'].append('N/A')
                 final_results['Cq'].append('N/A')
                 final_results['Seed'].append('N/A')
-                max_val = self.fitted_params.get(col, {}).get('final_max_val', 'N/A')
-                KD = self.fitted_params.get(col, {}).get('final_KD', 'N/A')
-                final_results['Max'].append(f"{max_val:.2f}" if isinstance(max_val, (int, float)) else max_val)
-                final_results['KD'].append(f"{KD:.2f}" if isinstance(KD, (int, float)) else KD)
-                final_results['Max_KD_Ratio'].append('N/A')
                 continue
             
             cq_val = self.cq_values.get(col, 'N/A')
@@ -445,12 +456,11 @@ class QPCRAnalyzer:
                 ratio = 'N/A'
             
             final_results['Sample'].append(col)
+            final_results['Target'].append(target_name)
             final_results['Amplification_Status'].append('Amplified')
+            final_results['Max_KD_Ratio'].append(f"{ratio:.4f}" if isinstance(ratio, (int, float)) else ratio)
             final_results['Cq'].append(f"{cq_val:.4f}" if isinstance(cq_val, (int, float)) else cq_val)
             final_results['Seed'].append(f"{seed_opt:.4e}" if isinstance(seed_opt, (int, float)) else seed_opt)
-            final_results['Max'].append(f"{max_val:.2f}" if isinstance(max_val, (int, float)) else max_val)
-            final_results['KD'].append(f"{KD:.2f}" if isinstance(KD, (int, float)) else KD)
-            final_results['Max_KD_Ratio'].append(f"{ratio:.4f}" if isinstance(ratio, (int, float)) else ratio)
         
         final_df = pd.DataFrame(final_results)
         self.results['final_df'] = final_df
@@ -484,6 +494,7 @@ class QPCRAnalyzer:
             f.write(f"# Samples with substantial amplification: {amplified_count}\n")
             f.write(f"# Samples with no substantial amplification: {non_amplified_count}\n")
             f.write(f"# Assigned threshold = {threshold_log_display} (Log10 fluorescence)\n")
+            f.write(f"# Columns: Sample, Target, Amplification_Status, Max_KD_Ratio, Cq, Seed\n")
             f.write(f"#\n")
             final_df.to_csv(f, index=False)
         

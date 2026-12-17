@@ -1,19 +1,28 @@
 #==================  Cq and GF Combined - Cell-7  ======================
 # Cell-7: Identify steepest exponential phase with sliding window for Cq analysis
+# Prototype (Colab-pasteable): type-aware baseline-end search start; v1.4 top-2 R² then
+# max-slope selection; no 0.15 / MIN_REAL_AMPLIFICATION_SLOPE gate.
 """
 Purpose:
-- Identify the steepest exponential phase in the log-transformed refined fluorescence data (df_log_refined) for each column:
-  - Find the first 4-cycle window in df_fine_tuned where fluorescence values are strictly increasing, starting from cycle 2.
-  - Start a sliding window from that point and fit linear regressions on log-transformed data (df_log_refined).
-- Select the top 2 windows with the highest R^2 (best linear fits).
-- Choose the window with the highest slope among those two.
-- Slope constraints prevent flat/near‑flat regions from being selected.
+- Identify the exponential phase in the log-transformed refined fluorescence data (df_log_refined) for each column:
+  - Search-start rule (from Cell-3 background_params adjustment_type):
+    * window_tilt / window_shift (linear baseline window): earliest start_cycle = window_end_cycle
+      (INCLUDE_BASELINE_END_CYCLE: first window may include that last baseline cycle).
+    * exponential / linear_tilt / linear_shift / none: unconstrained — start at DEFAULT_SEARCH_START_CYCLE
+      (do NOT treat max(cycles) as a fake baseline end).
+  - Fit linear regressions on log-transformed data (df_log_refined) for each sliding window from that start.
+- Candidate filters (all required):
+  - Strictly increasing refined fluorescence over the 4-cycle window (df_fine_tuned).
+  - min_slope < slope <= max_slope (default 0.04–0.4).
+- Window selection (v1.4): among remaining candidates, sort by R² descending, take top 2,
+  pick the higher slope of those two. Fewer than 2 valid windows → no window / flag (same as v1.4).
 - Samples already flagged in Cell 3 (SNR-based detection) are skipped.
-- For samples with no identifiable exponential phase, store "No exponential phase identified for sample N" as output.
-- For samples where a window is found but the slope indicates no substantial amplification (slope < 0.15, 
-  corresponding to <41% PCR efficiency), flag as "No substantial amplification" and exclude from subsequent analysis.
-- Preview the selected window details (start cycle, slope, intercept, R^2) or the no-phase message.
-- Plot the log-transformed data (positive values only) with the selected window's regression overlaid as a dashed red line.
+- Samples with a selected valid window stay amplified for Cq/seed (amplification_flags[col] = True).
+  Do NOT re-flag on low slope / efficiency (former MIN_REAL_AMPLIFICATION_SLOPE / 0.15 gate removed).
+- For samples with no identifiable exponential phase (<2 candidates after filters),
+  store "No exponential phase identified for sample N" and set amplification_flags False.
+- Preview selected window details (start cycle, slope, intercept, R², efficiency = 10^slope − 1).
+- Plot the log-transformed data with the selected window's regression overlaid as a dashed red line.
 - Generate detailed reports and save files in Debug mode.
 
 Inputs:
@@ -21,15 +30,16 @@ Inputs:
 - df_log_refined: DataFrame with log10-transformed refined fluorescence data (from Cell-6).
 - columns_to_fit: List of column names to process (from Cell-2).
 - amplification_flags: Dictionary from Cell-3 (SNR-based detection), may already have flagged samples.
+- background_params: Dictionary from Cell-3 with per-sample baseline info. For window_tilt/window_shift,
+  window_end_cycle constrains the earliest exponential-window start; other adjustment types do not.
 - file_path: String, path to the qPCR data file (from Cell-1).
-- debug_flag: True or False, indicating Debug mode (from Cell-1).
-- debug_display_flag: True or False, indicating Debug plot display (from Cell-1).
-- eval_flag: True or False, indicating Evaluation mode (from Cell-1).
-- output_dir: String, path to output directory (from Cell-1).
+- debug_flag / debug_display_flag / eval_flag / output_dir: from Cell-1.
 
 Outputs:
-- steepest_windows: Dictionary mapping each column to its selected window's details (start_cycle, slope, intercept, r_squared) or "No exponential phase identified for sample N" for non-amplifying samples.
-- amplification_flags: Dictionary mapping each column to True (valid for processing) or False (no substantial amplification, skip in subsequent cells). Updated with slope-based detection results.
+- steepest_windows: Dictionary mapping each column to its selected window's details
+  (start_cycle, slope, intercept, r_squared) or a string message for non-window samples.
+- amplification_flags: Dictionary mapping each column to True (valid window / still process)
+  or False (Cell-3 SNR flag or no exponential phase). Slope below former 0.15 no longer forces False.
 - (Optional, Debug): Saved window details (CSV). Plot saved/displayed in Debug.
 """
 
@@ -78,6 +88,14 @@ except NameError:
     amplification_flags = {}
     print("Note: No amplification_flags from Cell-3. Will create fresh flags.")
 
+# Baseline window ends from Cell-3 (preferred: window_end_cycle from window_tilt proto)
+try:
+    background_params
+    print("Using background_params from Cell-3 for exponential-window search start.")
+except NameError:
+    background_params = {}
+    print("Note: No background_params from Cell-3. Will fall back to DEFAULT_SEARCH_START_CYCLE.")
+
 # Initialize outputs
 steepest_windows = {}
 
@@ -85,14 +103,83 @@ steepest_windows = {}
 window_size = 4  # Size of the sliding window (empirically optimal: 3 points too noisy, longer windows unrealistic)
 min_slope = 0.04  # Minimum slope to avoid flat regions (~1.1-fold amplification per cycle)
 max_slope = 0.4  # Maximum slope to allow room for higher efficiencies (~2.5-fold amplification per cycle)
-# Minimum slope to qualify as "real" PCR amplification (not just noise/drift)
-# 0.15 in log10 space = 10^0.15 = 1.41x per cycle = ~41% PCR efficiency
-# Real PCR typically shows >60-80% efficiency (slopes >0.20-0.26)
-MIN_REAL_AMPLIFICATION_SLOPE = 0.15
+# Linear baseline-window types: only these constrain the exponential-window search start.
+LINEAR_BASELINE_WINDOW_TYPES = frozenset({'window_tilt', 'window_shift'})
+# When True (and type is linear baseline window): earliest start_cycle = window_end_cycle
+# (first window may include that last baseline cycle). When False: start at window_end_cycle + 1.
+INCLUDE_BASELINE_END_CYCLE = True
+# Unconstrained / non-window-baseline start (legacy stock Cell-7: cycle 2).
+DEFAULT_SEARCH_START_CYCLE = 2
+# Require strictly increasing refined fluorescence over each candidate 4-cycle window.
+REQUIRE_STRICTLY_INCREASING = True
 num_cycles = len(df_log_refined)
 
+
+def _adjustment_type(col, params):
+    p = params.get(col) if isinstance(params, dict) else None
+    if not isinstance(p, dict):
+        return None
+    return p.get('adjustment_type')
+
+
+def _linear_window_end_cycle(col, params):
+    """
+    1-based last cycle of a linear baseline window, or None if this sample is not
+    window_tilt/window_shift or has no window_end_cycle.
+
+    Does NOT fall back to max(cycles) — that incorrectly constrained expo/linear_tilt samples.
+    """
+    p = params.get(col) if isinstance(params, dict) else None
+    if not isinstance(p, dict):
+        return None
+    adj = p.get('adjustment_type')
+    if adj not in LINEAR_BASELINE_WINDOW_TYPES:
+        return None
+    if p.get('window_end_cycle') is None:
+        return None
+    try:
+        return int(p['window_end_cycle'])
+    except (TypeError, ValueError):
+        return None
+
+
+def _search_start_cycle(col, params):
+    """
+    1-based earliest start_cycle for the sliding 4-cycle search.
+
+    Only window_tilt / window_shift constrain via window_end_cycle (+ INCLUDE_BASELINE_END_CYCLE).
+    exponential / linear_tilt / linear_shift / none → DEFAULT_SEARCH_START_CYCLE (unconstrained).
+    """
+    adj = _adjustment_type(col, params) or 'none'
+    bl_end = _linear_window_end_cycle(col, params)
+    if bl_end is not None:
+        start = bl_end if INCLUDE_BASELINE_END_CYCLE else bl_end + 1
+        note = f"type={adj}, baseline_end={bl_end}, search_start={start} (constrained)"
+    else:
+        start = DEFAULT_SEARCH_START_CYCLE
+        note = f"type={adj}, search_start={start} (unconstrained)"
+    # Clamp: need room for window_size cycles (1-based inclusive)
+    max_start = num_cycles - window_size + 1
+    if max_start < 1:
+        return None, note + " (run too short for window)"
+    start = max(1, min(int(start), max_start))
+    return start, note
+
+
 print("\nIdentifying exponential phase windows for Cq analysis...")
-print(f"Parameters: window_size={window_size}, min_slope={min_slope}, max_slope={max_slope}")
+print(
+    f"Parameters: window_size={window_size}, min_slope={min_slope}, max_slope={max_slope}, "
+    f"INCLUDE_BASELINE_END_CYCLE={INCLUDE_BASELINE_END_CYCLE}, "
+    f"REQUIRE_STRICTLY_INCREASING={REQUIRE_STRICTLY_INCREASING}, "
+    f"DEFAULT_SEARCH_START_CYCLE={DEFAULT_SEARCH_START_CYCLE}, "
+    f"LINEAR_BASELINE_WINDOW_TYPES={sorted(LINEAR_BASELINE_WINDOW_TYPES)}"
+)
+print("Selection: v1.4 — top 2 by R², then highest slope (need ≥2 candidates).")
+print("Note: No MIN_REAL_AMPLIFICATION_SLOPE gate — selected windows stay amplified for Cq/seed.")
+print(
+    "Search start: constrain only for window_tilt/window_shift (at window_end); "
+    "exponential/linear_tilt/linear_shift/none use DEFAULT_SEARCH_START_CYCLE."
+)
 
 # Step 1: Find the best window for each sample
 for col in columns_to_fit:
@@ -105,29 +192,30 @@ for col in columns_to_fit:
     refined_data = df_fine_tuned[col].to_numpy()
     window_fits = []
 
-    # Find the first 4-cycle window where refined fluorescence values are strictly increasing, starting from cycle 2 (index 1)
-    start_cycle = None
-    for start in range(1, num_cycles - window_size + 1):  # Start from index 1 (cycle 2)
-        window_refined_data = refined_data[start:start + window_size]
-        if (len(window_refined_data) == window_size and
-            np.all(np.diff(window_refined_data) > 0)):  # All differences must be positive (strictly increasing)
-            start_cycle = start
-            break
-
-    if start_cycle is None:
+    search_start_1based, start_note = _search_start_cycle(col, background_params)
+    if search_start_1based is None:
         steepest_windows[col] = f"No exponential phase identified for sample {col}"
-        amplification_flags[col] = False  # Flag for skipping in subsequent cells
-        print(f"Warning: {steepest_windows[col]}")
+        amplification_flags[col] = False
+        print(f"Warning: {steepest_windows[col]} ({start_note})")
         continue
 
-    # Step 2: Slide the window from start_cycle and fit regressions
-    for start in range(start_cycle, num_cycles - window_size + 1):
+    # 0-based index of earliest window start (first window includes cycle search_start_1based)
+    start_idx = search_start_1based - 1
+
+    # Step 2: Slide the window from baseline-end start and fit regressions
+    for start in range(start_idx, num_cycles - window_size + 1):
         window_cycles = np.arange(start + 1, start + window_size + 1)  # 1-based cycles
         window_log_data = log_data[start:start + window_size]
+        window_refined = refined_data[start:start + window_size]
 
         # Skip if window has NaN or insufficient data
         if (len(window_log_data) != window_size or
-            np.any(np.isnan(window_log_data))):
+            np.any(np.isnan(window_log_data)) or
+            np.any(np.isnan(window_refined))):
+            continue
+
+        # Strictly increasing refined fluorescence over the 4-cycle window
+        if REQUIRE_STRICTLY_INCREASING and not np.all(np.diff(window_refined) > 0):
             continue
 
         # Fit linear regression on log-transformed data
@@ -143,52 +231,56 @@ for col in columns_to_fit:
                 'r_squared': r_squared
             })
 
-    # Step 3: Select the top 2 windows by R², then pick the one with the highest slope
+    # Step 3: v1.4 selection — top 2 by R², then highest slope (need ≥2 candidates)
     if len(window_fits) < 2:
-        print(f"Warning: Fewer than 2 valid windows found for {col} after starting at cycle {start_cycle + 1}. Skipping.")
+        print(f"Warning: Fewer than 2 valid windows for {col} ({start_note}). Skipping.")
         steepest_windows[col] = f"No exponential phase identified for sample {col}"
         amplification_flags[col] = False  # Flag for skipping in subsequent cells
         continue
 
-    # Sort by R² (highest first), take top 2, then select by highest slope
     window_fits.sort(key=lambda x: x['r_squared'], reverse=True)
     top_two = window_fits[:2]
     best_fit = max(top_two, key=lambda x: x['slope'])
-    
-    # Step 4: Check if the best window represents real PCR amplification
-    # Slope < 0.15 indicates <41% efficiency, which is noise/drift, not biochemically relevant amplification
-    if best_fit['slope'] < MIN_REAL_AMPLIFICATION_SLOPE:
-        efficiency_pct = (10 ** best_fit['slope'] - 1) * 100
-        steepest_windows[col] = (f"No substantial amplification for sample {col} "
-                                  f"(slope={best_fit['slope']:.4f}, ~{efficiency_pct:.0f}% efficiency)")
-        amplification_flags[col] = False  # Flag for skipping in subsequent cells
-        print(f"⚠️  {col}: {steepest_windows[col]}")
-        continue
-    
-    # Valid amplification detected
-    steepest_windows[col] = best_fit
-    amplification_flags[col] = True  # Valid for processing in subsequent cells
+    efficiency = 10 ** best_fit['slope'] - 1
+    print(
+        f"✓  {col}: start={best_fit['start_cycle']}, slope={best_fit['slope']:.4f}, "
+        f"R²={best_fit['r_squared']:.4f}, efficiency={efficiency:.4f} "
+        f"[top-2 R² then max slope; {start_note}]"
+    )
 
-# Step 4: Preview the selected window details (only samples that passed Cell-3)
+    # Valid window selected — keep for Cq/seed (do not gate on slope < 0.15)
+    steepest_windows[col] = best_fit
+    amplification_flags[col] = True
+
+# Step 4: Preview the selected window details (only samples that passed Cell-3 / have a window)
 valid_columns = [col for col in columns_to_fit if amplification_flags.get(col, True)]
 if steepest_windows and valid_columns:
-    print("\nSelected Window Details (Top 2 Highest R², Then Highest Slope After First Strictly Increasing 4-Cycle Window):")
+    print("\nSelected Window Details (v1.4 top-2 R² then max slope; type-aware search start):")
     report_data = {
         'Sample': [],
+        'Adj_Type': [],
+        'Baseline_End': [],
         'Start_Cycle': [],
         'Slope': [],
         'Intercept': [],
-        'R_Squared': []
+        'R_Squared': [],
+        'Efficiency': []  # 10^slope - 1
     }
     for col in valid_columns:
         info = steepest_windows.get(col)
         if info is None or isinstance(info, str):  # Handle no-phase case
             continue
+        efficiency = 10 ** info['slope'] - 1
+        adj = _adjustment_type(col, background_params) or ''
+        bl_end = _linear_window_end_cycle(col, background_params)
         report_data['Sample'].append(col)
+        report_data['Adj_Type'].append(adj)
+        report_data['Baseline_End'].append(bl_end if bl_end is not None else '')
         report_data['Start_Cycle'].append(info['start_cycle'])
         report_data['Slope'].append(f"{info['slope']:.4f}")
         report_data['Intercept'].append(f"{info['intercept']:.4f}")
         report_data['R_Squared'].append(f"{info['r_squared']:.4f}")
+        report_data['Efficiency'].append(f"{efficiency:.4f}")
 
     report_df = pd.DataFrame(report_data)
     pd.set_option('display.float_format', '{:.4f}'.format)
@@ -256,7 +348,7 @@ def plot_exponential_windows(df_log, columns, steepest_windows, window_size, deb
     else:
         plt.close()
 
-# Plot the exponential windows (only samples that passed Cell-3)
+# Plot the exponential windows (only samples that passed Cell-3 / have a window)
 valid_columns = [col for col in columns_to_fit if amplification_flags.get(col, True)]
 if valid_columns:
     plot_exponential_windows(df_log_refined, valid_columns, steepest_windows, window_size, debug_flag, debug_display_flag, output_dir, file_path)
@@ -267,8 +359,8 @@ else:
 valid_samples = [col for col, flag in amplification_flags.items() if flag]
 invalid_samples = [col for col, flag in amplification_flags.items() if not flag]
 print(f"\n=== Amplification Summary (After Cell-7) ===")
-print(f"Samples with substantial amplification: {len(valid_samples)} ({', '.join(valid_samples) if valid_samples else 'None'})")
-print(f"Samples flagged (no substantial amplification): {len(invalid_samples)} ({', '.join(invalid_samples) if invalid_samples else 'None'})")
+print(f"Samples with selected exponential window (process for Cq/seed): {len(valid_samples)} ({', '.join(valid_samples) if valid_samples else 'None'})")
+print(f"Samples flagged (Cell-3 SNR or no exponential phase): {len(invalid_samples)} ({', '.join(invalid_samples) if invalid_samples else 'None'})")
 if invalid_samples:
     print(f"⚠️  Flagged samples will be excluded from threshold calculation and Cq determination in subsequent cells.")
 
