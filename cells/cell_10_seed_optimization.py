@@ -3,15 +3,20 @@
 """
 Purpose:
 - Initialize seed_optimize values from seed_guess in Cell-9 for each sample.
-- Compute modeled value for cycle 1 using seed and propagate values recursively up to the length of df_fine_tuned using the PCR model with refined max_val and KD from Cell-5.
-- Optimize seed_optimized to minimize SOS between modeled and observed data.
-- Plot observed data (black dots), initial model (blue dashed), and optimized model (green dashed) for visual comparison.
+- Seed is a hypothetical cycle-0 fluorescence. With fixed Max/Kd from Cell-5, propagate
+  the PCR model from cycle 0 (seed) through cycle 1, 2, … max measured cycle.
+- Optimize seed by SOS against experimental points at their *actual cycle numbers*
+  from df_fine_tuned.index. If early cycles are missing (first measured cycle ≥ 2),
+  do not treat array index 0 as cycle 1 — compare model[c] to observed[c] only for
+  cycles present in the index (skip missing early cycles). Same when first cycle is 1.
+- Plot observed data (black dots at measured cycles), initial model (blue dashed from
+  cycle 0), and optimized model (green dashed from cycle 0). Integer cycle ticks.
 - Report max_val, KD, seed_guess, seed_optimized, initial SOS, and final SOS.
 
 Inputs:
 - fitted_params: Dictionary with final fitted parameters (from Cell-5).
 - seed_guesses: Dictionary with seed guesses from Cell-9.
-- df_fine_tuned: DataFrame with refined fluorescence data (from Cell-5).
+- df_fine_tuned: DataFrame with refined fluorescence data (from Cell-5); index = cycle numbers.
 - columns_to_fit: List of column names to process (from Cell-2).
 - file_path: String, path to the qPCR data file (from Cell-1).
 - debug_flag: True or False, indicating Debug mode (from Cell-1).
@@ -29,6 +34,7 @@ Outputs:
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.ticker import MaxNLocator
 import os
 import datetime
 from scipy.optimize import minimize_scalar
@@ -86,29 +92,58 @@ def pcr_model(prev, max_val, KD):
     """Single-step PCR model with non-negative constraint"""
     return np.maximum(0, prev * (1 + ((max_val - prev) / max_val) - (prev / (KD + prev))))
 
-# Objective function for SOS minimization
-def sos_objective(seed, max_val, KD, observed, n_cycles):
-    """Compute SOS between modeled and observed data for a given seed."""
-    # Generate full sequence starting from seed
-    sequence = []
-    prev = seed
-    for i in range(n_cycles):
-        if i == 0:
-            # Cycle 1: use seed as previous value
-            current = pcr_model(seed, max_val, KD)
-        else:
-            # Cycles 2-n: use previous cycle's result
-            current = pcr_model(prev, max_val, KD)
-        sequence.append(current)
-        prev = current
-    modeled = np.array(sequence)
-    return np.sum((observed - modeled) ** 2)
 
-# Logarithmic objective function for better scaling
-def log_sos_objective(log_seed, max_val, KD, observed, n_cycles):
+def propagate_model_from_seed(seed, max_val, KD, max_cycle):
+    """
+    Build model fluorescence for integer cycles 0..max_cycle inclusive.
+    modeled[0] = seed (hypothetical cycle 0); modeled[c] = PCR(modeled[c-1]) for c >= 1.
+    """
+    max_cycle = int(max_cycle)
+    modeled = np.empty(max_cycle + 1, dtype=float)
+    modeled[0] = float(seed)
+    prev = float(seed)
+    for c in range(1, max_cycle + 1):
+        current = pcr_model(prev, max_val, KD)
+        modeled[c] = current
+        prev = current
+    return modeled
+
+
+def sos_objective(seed, max_val, KD, observed, cycles):
+    """
+    SOS between model and observed at actual cycle numbers.
+
+    Propagates from cycle 0 (seed) through max(cycles). Compares model[c] to
+    observed[c] only for cycles present in `cycles` (skips missing early cycles).
+    Array index is never treated as the cycle number.
+    """
+    cycles = np.asarray(cycles, dtype=float)
+    observed = np.asarray(observed, dtype=float)
+    if cycles.size == 0:
+        return 0.0
+    max_cycle = int(np.nanmax(cycles))
+    modeled = propagate_model_from_seed(seed, max_val, KD, max_cycle)
+    cycle_idx = np.rint(cycles).astype(int)
+    valid = (
+        (~np.isnan(observed))
+        & (~np.isnan(cycles))
+        & (cycle_idx >= 0)
+        & (cycle_idx <= max_cycle)
+    )
+    if not np.any(valid):
+        return 0.0
+    return float(np.sum((observed[valid] - modeled[cycle_idx[valid]]) ** 2))
+
+
+def log_sos_objective(log_seed, max_val, KD, observed, cycles):
     """Compute SOS using logarithmic seed scaling for better optimization."""
     seed = 10 ** log_seed  # Convert from log space
-    return sos_objective(seed, max_val, KD, observed, n_cycles)
+    return sos_objective(seed, max_val, KD, observed, cycles)
+
+
+def _integer_cycle_ticks(ax):
+    """Force integer cycle ticks on the x-axis."""
+    ax.xaxis.set_major_locator(MaxNLocator(integer=True, min_n_ticks=2))
 
 # Step 1: Initialize and optimize seed values
 print("\n=== Seed Optimization Results ===")
@@ -161,13 +196,13 @@ for col in valid_columns:
         report_data['SOS_improvement'].append('N/A')
         continue
     
-    # Get observed data
-    observed = df_fine_tuned[col].values.copy()
-    n_cycles = len(observed)
+    # Observed fluorescence at actual cycle numbers (index may start at 1, 2, 3, …)
+    observed = df_fine_tuned[col].to_numpy(dtype=float, copy=True)
+    cycles = df_fine_tuned.index.to_numpy(dtype=float)
     
-    # Calculate initial SOS
-    initial_sos = sos_objective(seed_guess, max_val, KD, observed, n_cycles)
-    print(f"  Initial SOS: {initial_sos:.4e}")
+    # Calculate initial SOS (cycle-aware: model[c] vs observed[c])
+    initial_sos = sos_objective(seed_guess, max_val, KD, observed, cycles)
+    print(f"  Initial SOS: {initial_sos:.4e} (cycles {int(np.nanmin(cycles))}–{int(np.nanmax(cycles))})")
     
     # Optimize seed using logarithmic scaling for better handling of large dynamic ranges
     try:
@@ -182,7 +217,7 @@ for col in valid_columns:
         # Try logarithmic optimization
         result = minimize_scalar(
             log_sos_objective,
-            args=(max_val, KD, observed, n_cycles),
+            args=(max_val, KD, observed, cycles),
             method='bounded',
             bounds=(log_lower_bound, log_upper_bound),
             options={'xatol': 1e-4, 'maxiter': 100}
@@ -237,43 +272,30 @@ def plot_seed_optimization(col, max_val, KD, seed_guess, seed_optimized, observe
     """Plot observed vs modeled data for seed optimization.
     
     Model line starts at cycle 0 (seed position) through max observed cycle.
-    Observed data is plotted at actual cycles (e.g., 3-40).
+    Observed data is plotted at actual cycles (e.g., 3-40). Integer cycle ticks.
     """
     if not debug_display_flag and not debug_flag:
         print(f"Debug output disabled. Skipping plot for {col}.")
         return
     
     # Model starts at cycle 0, extends to max observed cycle
-    max_cycle = int(max(cycles))
+    max_cycle = int(np.nanmax(cycles))
     model_cycles = np.arange(0, max_cycle + 1)  # 0, 1, 2, ..., max_cycle
-    
-    # Generate initial model sequence from cycle 0
-    initial_sequence = [seed_guess]  # Cycle 0 = seed
-    prev = seed_guess
-    for i in range(max_cycle):  # Generate cycles 1 through max_cycle
-        current = pcr_model(prev, max_val, KD)
-        initial_sequence.append(current)
-        prev = current
-    
-    # Generate optimized model sequence from cycle 0
-    optimized_sequence = [seed_optimized]  # Cycle 0 = seed
-    prev = seed_optimized
-    for i in range(max_cycle):  # Generate cycles 1 through max_cycle
-        current = pcr_model(prev, max_val, KD)
-        optimized_sequence.append(current)
-        prev = current
+    initial_sequence = propagate_model_from_seed(seed_guess, max_val, KD, max_cycle)
+    optimized_sequence = propagate_model_from_seed(seed_optimized, max_val, KD, max_cycle)
     
     # Create plot
     fig, ax = plt.subplots(figsize=(12, 8))
-    plt.plot(cycles, observed, 'ko', label='Observed Data', markersize=4)
-    plt.plot(model_cycles, initial_sequence, 'b--', label=f'Initial Model (seed={seed_guess:.2e})', linewidth=2)
-    plt.plot(model_cycles, optimized_sequence, 'g--', label=f'Optimized Model (seed={seed_optimized:.2e})', linewidth=2)
-    plt.axhline(y=0, color='gray', linestyle='--', linewidth=0.5)
-    plt.xlabel('Cycle')
-    plt.ylabel('Fluorescence Value')
-    plt.title(f'{col}: Seed Optimization Results\nmax_val={max_val:.2f}, KD={KD:.2f}')
-    plt.legend()
-    plt.grid(True)
+    ax.plot(cycles, observed, 'ko', label='Observed Data', markersize=4)
+    ax.plot(model_cycles, initial_sequence, 'b--', label=f'Initial Model (seed={seed_guess:.2e})', linewidth=2)
+    ax.plot(model_cycles, optimized_sequence, 'g--', label=f'Optimized Model (seed={seed_optimized:.2e})', linewidth=2)
+    ax.axhline(y=0, color='gray', linestyle='--', linewidth=0.5)
+    ax.set_xlabel('Cycle')
+    ax.set_ylabel('Fluorescence Value')
+    ax.set_title(f'{col}: Seed Optimization Results\nmax_val={max_val:.2f}, KD={KD:.2f}')
+    ax.legend()
+    ax.grid(True)
+    _integer_cycle_ticks(ax)
     
     # Save plot in Debug mode
     if debug_flag:
@@ -281,14 +303,14 @@ def plot_seed_optimization(col, max_val, KD, seed_guess, seed_optimized, observe
         input_base_name = os.path.basename(file_path).replace('.csv', '')
         plot_filename = f"seed_optimization--{col}--{input_base_name}--{timestamp}.png"
         plot_path = os.path.join(output_dir, plot_filename)
-        plt.savefig(plot_path, bbox_inches='tight')
+        fig.savefig(plot_path, bbox_inches='tight')
         print(f"Saved (Debug) plot to {plot_path}")
     
     if debug_display_flag:
         plt.show()
         print(f"Plot displayed for {col}.")
     else:
-        plt.close()
+        plt.close(fig)
 
 # Generate plots for each sample (only those that passed Cell-3)
 for col in valid_columns:
@@ -305,8 +327,8 @@ for col in valid_columns:
         except:
             seed_optimized = seed_guess
             
-        observed = df_fine_tuned[col].values
-        cycles = df_fine_tuned.index.values  # Use actual cycle numbers
+        observed = df_fine_tuned[col].to_numpy(dtype=float)
+        cycles = df_fine_tuned.index.to_numpy(dtype=float)  # Actual cycle numbers
         plot_seed_optimization(col, max_val, KD, seed_guess, seed_optimized, observed, cycles, debug_flag, debug_display_flag, output_dir, file_path)
 
 # Step 3: Debug output: Save report to CSV (only valid samples)
@@ -346,20 +368,13 @@ def plot_global_fitting_models(seed_optimized_dict, fitted_params, df_fine_tuned
         if max_val is None or KD is None:
             continue
 
-        observed_cycles = df_fine_tuned.index.values  # Actual observed cycle numbers (e.g., 3-40)
-        observed = df_fine_tuned[col].values
+        observed_cycles = df_fine_tuned.index.to_numpy(dtype=float)  # e.g. 3–40
+        observed = df_fine_tuned[col].to_numpy(dtype=float)
         
         # Model starts at cycle 0, extends to max observed cycle
-        max_cycle = int(max(observed_cycles))
+        max_cycle = int(np.nanmax(observed_cycles))
         model_cycles = np.arange(0, max_cycle + 1)  # 0, 1, 2, ..., max_cycle
-        
-        # Generate model from cycle 0
-        modeled = [seed_opt]  # Cycle 0 = seed
-        prev = seed_opt
-        for i in range(max_cycle):  # Generate cycles 1 through max_cycle
-            current = pcr_model(prev, max_val, KD)
-            modeled.append(current)
-            prev = current
+        modeled = propagate_model_from_seed(seed_opt, max_val, KD, max_cycle)
         
         ax.plot(observed_cycles, observed, 'ko', markersize=3, alpha=0.6, label=f"{col} Observed")
         ax.plot(model_cycles, modeled, linewidth=2, alpha=0.9, label=f"{col} Model")
@@ -368,6 +383,7 @@ def plot_global_fitting_models(seed_optimized_dict, fitted_params, df_fine_tuned
     ax.set_ylabel('Fluorescence Value')
     ax.set_title('Global Fitting Plot (Optimized Models + Observed)')
     ax.grid(True)
+    _integer_cycle_ticks(ax)
     ax.legend(bbox_to_anchor=(1.02, 1), loc='upper left')
     fig.subplots_adjust(right=0.75)
 
@@ -399,7 +415,7 @@ if (eval_flag or debug_flag):
 # Step 6 (Debug): Export optimized seed-modeled data
 if debug_flag and seed_optimized_dict:
     # Model starts at cycle 0, extends to max observed cycle
-    max_observed_cycle = int(max(df_fine_tuned.index.values))
+    max_observed_cycle = int(np.nanmax(df_fine_tuned.index.to_numpy(dtype=float)))
     model_cycles = np.arange(0, max_observed_cycle + 1)  # 0, 1, 2, ..., max_cycle
     modeled_df = pd.DataFrame({'Cycle': model_cycles})
     
@@ -411,14 +427,7 @@ if debug_flag and seed_optimized_dict:
         if max_val is None or KD is None:
             continue
         
-        # Generate model from cycle 0
-        modeled = [seed_opt]  # Cycle 0 = seed
-        prev = seed_opt
-        for i in range(max_observed_cycle):  # Generate cycles 1 through max_cycle
-            current = pcr_model(prev, max_val, KD)
-            modeled.append(current)
-            prev = current
-        modeled_df[col] = modeled
+        modeled_df[col] = propagate_model_from_seed(seed_opt, max_val, KD, max_observed_cycle)
 
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     input_base_name = os.path.basename(file_path).replace('.csv', '')
