@@ -15,6 +15,8 @@ Usage:
         qpycr data.csv                    # Basic analysis
         qpycr data.csv -e                 # With evaluation outputs
         qpycr data.csv -d                 # With debug outputs
+        qpycr data.tsv                    # RDES input
+        qpycr data.rdml                   # RDML input
     
     Python API:
         from qpycr import analyze

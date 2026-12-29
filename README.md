@@ -51,7 +51,7 @@ Clone the repo and run `pip install -r requirements.txt`, then open the notebook
 
 ## Alternative: Local Install via pip
 
-For command-line use without a notebook environment:
+For command-line use without a notebook environment. The package runs the same Cells 2–11 as the notebook and accepts CSV, RDES (.tsv), and RDML (.rdml) files:
 
 ```bash
 pip install qpycr
@@ -64,6 +64,8 @@ qpycr your_data.csv              # Basic analysis
 qpycr your_data.csv -e           # With evaluation outputs
 qpycr your_data.csv -d           # With debug outputs
 qpycr your_data.csv -o results/  # Custom output directory
+qpycr your_data.csv --no-baseline  # Skip baseline adjustment
+qpycr your_data.rdml -e          # RDML input (or .tsv for RDES)
 ```
 
 **Or use in Python scripts:**
@@ -86,9 +88,10 @@ Supported formats:
 
 Cell‑11 generates the final report:
 
-- `*_qPCR_Analysis_Outputs_*.csv`
+- `*--qPyCR_Analysis_Outputs--*.csv`
+- Columns: `Sample`, `Target`, `Amplification_Status`, `Max_KD_Ratio`, `Cq`, `Seed`
 
-Evaluation/Debug modes add intermediate CSVs and plots in `outputs/`.
+Evaluation/Debug modes add intermediate CSVs and plots in `outputs/`. When the input includes Target names, multi-sample plots are colored by Target.
 
 ## Folder Structure
 
@@ -96,6 +99,7 @@ Evaluation/Debug modes add intermediate CSVs and plots in `outputs/`.
 qPyCR/
 ├── notebooks/      # Jupyter notebooks (run these)
 ├── cells/          # Individual cell scripts (for inspection/modification)
+├── qpycr/          # Python package and command-line interface (runs cells/)
 ├── examples/       # Example datasets
 ├── images/         # Images for Readme
 └── requirements.txt
