@@ -36,8 +36,8 @@ Inputs:
 - output_dir: String, path to output directory (from Cell-1).
 
 Outputs:
-- threshold_log: The median log fluorescence threshold.
-- threshold_linear: The threshold in linear scale (for reference).
+- threshold_log: The median log fluorescence threshold (None if no sample has a usable window).
+- threshold_linear: The threshold in linear scale (for reference; None if no sample has a usable window).
 - cq_values: Dictionary mapping each column to its Cq value (regression line crossing point).
 - (Optional, Debug): CSV file 'cq_values_[input_base_name]_[timestamp].csv' and saved plot (PNG). Plot displays only in Debug.
 """
@@ -127,12 +127,14 @@ for col in columns_to_fit:
     midpoint_log = slope * midpoint_cycle + intercept  # Y-value at midpoint using regression line
     midpoint_log_values.append(midpoint_log)
 
-if not midpoint_log_values:
-    raise ValueError("No valid midpoints found for threshold calculation.")
-
-threshold_log = np.median(midpoint_log_values)
-threshold_linear = 10 ** threshold_log
-print(f"Chosen threshold: Log10 = {threshold_log:.4f}, Linear = {threshold_linear:.4f}")
+if midpoint_log_values:
+    threshold_log = np.median(midpoint_log_values)
+    threshold_linear = 10 ** threshold_log
+    print(f"Chosen threshold: Log10 = {threshold_log:.4f}, Linear = {threshold_linear:.4f}")
+else:
+    # No sample has a usable window: continue without a threshold so every
+    # sample is still reported (as Undetermined) in Cell-11.
+    print("No valid midpoints found for threshold calculation. Skipping Cq calculation.")
 
 # Step 2: Calculate Cq using regression line crossing point
 # Cq is where the 4-point best-fit line crosses the threshold in log space
@@ -172,7 +174,7 @@ else:
     print("No Cq values calculated for any samples.")
 
 # Step 4: Export Cq values to CSV (Debug only)
-if debug_flag and 'report_df' in locals() and not report_df.empty:
+if debug_flag and cq_values and valid_columns and not report_df.empty:
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     input_base_name = os.path.basename(file_path).replace('.csv', '')
     csv_filename = f"cq_values--{input_base_name}--{timestamp}.csv"

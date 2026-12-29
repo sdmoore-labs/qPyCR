@@ -69,7 +69,6 @@ except NameError:
     debug_display_flag = False
 
 # Initialize outputs
-adjusted_df = pd.DataFrame(index=np.arange(1, len(next(iter(shifted_data.values()))['current']) + 2))  # Initialize with cycles 1-40
 df_fine_tuned = df_adjusted.copy()  # Start with baseline-adjusted data from Cell 3
 fitted_params = {}
 model_predictions = {}
@@ -148,8 +147,6 @@ for col in columns_to_fit:
         'initial_sos': initial_sos
     }
     model_predictions[col] = {'initial': fitter.pcr_model(shifted_data[col]['prev'], max_val_init, KD_init)}
-    # Populate adjusted_df with initial shifted data (will be overwritten for linear samples)
-    adjusted_df[col] = np.pad(shifted_data[col]['current'].astype(float), (1, 0), mode='constant', constant_values=np.nan)  # Pad with NaN at cycle 1
 
 # Step 2: Conditional optimization based on adjustment_types
 if not ALLOW_FINE_TUNING:
@@ -179,7 +176,6 @@ else:
         if adj_type == 'exponential' and not ALLOW_EXPONENTIAL_FINE_TUNING:
             # Use original baseline-adjusted data for exponential (no further refinement needed)
             print(f"Using original baseline-adjusted data for exponential-adjusted sample {col}.")
-            adjusted_df[col] = np.pad(shifted_data[col]['current'].astype(float), (1, 0), mode='constant', constant_values=np.nan)  # Pad with NaN at cycle 1
             # df_fine_tuned[col] already contains the baseline-adjusted data from Cell 3, no change needed
             max_val_final = fitted_params[col]['max_val']
             KD_final = fitted_params[col]['KD']

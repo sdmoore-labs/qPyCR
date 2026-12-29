@@ -294,7 +294,7 @@ else:
     print("No steepest windows or phase identification for any samples.")
 
     # Debug output: Save window details as CSV
-if debug_flag and 'report_df' in locals() and not report_df.empty:
+if debug_flag and steepest_windows and valid_columns and not report_df.empty:
     timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     input_base_name = os.path.basename(file_path).replace('.csv', '')
     csv_path = os.path.join(output_dir, f'steepest_windows--{input_base_name}--{timestamp}.csv')

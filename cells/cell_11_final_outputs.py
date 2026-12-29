@@ -6,6 +6,8 @@ Purpose:
 - Final columns (in order): Sample, Target, Amplification_Status, Max_KD_Ratio, Cq, Seed.
   Target comes from RDML/RDES import metadata (sample_targets); generic CSV → "unknown".
   Max and KD remain in Cell-5 outputs and are not repeated here (ratio only).
+  Amplification_Status is "Amplified", or "Undetermined" (with N/A values) for samples
+  flagged in Cell-3 (low SNR) or Cell-7 (no exponential window).
 - Always display results table and summary statistics (easy to copy from notebook or command line).
 
 Inputs:
@@ -91,10 +93,10 @@ for col in columns_to_fit:
     target_name = sample_targets.get(str(col), sample_targets.get(col, 'unknown')) or 'unknown'
 
     if not has_amplification:
-        # Sample flagged as no substantial amplification
+        # Sample flagged in Cell-3 or Cell-7
         final_results['Sample'].append(col)
         final_results['Target'].append(target_name)
-        final_results['Amplification_Status'].append('No substantial amplification')
+        final_results['Amplification_Status'].append('Undetermined')
         final_results['Max_KD_Ratio'].append('N/A')
         final_results['Cq'].append('N/A')
         final_results['Seed'].append('N/A')
