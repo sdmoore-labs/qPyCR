@@ -11,6 +11,7 @@ Purpose:
 Inputs:
 - df_fine_tuned: DataFrame with refined fluorescence data for all samples (from Cell-5).
 - columns_to_fit: List of column names to process (from Cell-2).
+- color_by_target / sample_plot_styles: Optional Target plot colors (from Cell-2); falls back to per-sample colors.
 - file_path: String, path to the qPCR data file (from Cell-1).
 - debug_flag: True or False, indicating Debug mode (from Cell-1).
 - debug_display_flag: True or False, indicating Debug plot display (from Cell-1).
@@ -71,16 +72,24 @@ def plot_log_transformed_data(df_log, columns, debug_flag=False, debug_display_f
         
     cycles = np.arange(1, len(df_log) + 1)
     plt.figure(figsize=(12, 8), constrained_layout=True)
+    check = globals().get('use_target_colors')
+    by_target = bool(callable(check) and check(columns))
     colors = plt.cm.tab10(np.linspace(0, 1, len(columns)))
     for idx, col in enumerate(columns):
         log_data = df_log[col]
-        plt.plot(cycles, log_data, label=f'{col}', marker='o', linestyle='-', color=colors[idx])
+        if by_target:
+            plt.plot(cycles, log_data, linestyle='-', **target_curve_kwargs(col))
+        else:
+            plt.plot(cycles, log_data, label=f'{col}', marker='o', linestyle='-', color=colors[idx])
 
-    plt.axhline(y=np.log10(small_value), color='gray', linestyle='--', linewidth=0.5, label='Baseline (1E-4)')
+    baseline_line = plt.axhline(y=np.log10(small_value), color='gray', linestyle='--', linewidth=0.5, label='Baseline (1E-4)')
     plt.xlabel('Cycle')
     plt.ylabel('Log10(Fluorescence)')
     plt.title('Log-Transformed Refined Data for All Samples')
-    plt.legend(bbox_to_anchor=(1.05, 1), loc='upper left')
+    if by_target:
+        target_legend(plt.gca(), columns, shared=[baseline_line])
+    else:
+        plt.legend(bbox_to_anchor=(1.05, 1), loc='upper left')
     plt.grid(True)
 
     # Debug output: Save the plot

@@ -37,6 +37,7 @@ User-Editable Options:
 Inputs:
 - df: DataFrame containing the qPCR fluorescence data (from Cell-2).
 - columns_to_fit: List of column names to process (from Cell-2).
+- color_by_target / sample_plot_styles: Optional Target plot colors (from Cell-2); falls back to per-sample colors.
 - debug_flag: True or False, indicating Debug mode (from Cell-1).
 - debug_display_flag: True or False, indicating Debug plot display (from Cell-1).
 - eval_flag: True or False, indicating Evaluation mode (from Cell-1).
@@ -58,6 +59,7 @@ Outputs:
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.ticker import MaxNLocator
+from matplotlib.lines import Line2D
 from scipy.optimize import curve_fit
 import os
 import pandas as pd
@@ -621,6 +623,11 @@ if debug_flag:
     df_adjusted.to_csv(output_path, index=False)
     print(f"Saved (Debug) adjusted data to {output_path}")
 
+def _use_target_plot_colors(columns):
+    """Use Cell-2 Target colors when available; otherwise keep per-sample colors."""
+    check = globals().get('use_target_colors')
+    return bool(callable(check) and check(columns))
+
 def plot_original_vs_adjusted(df_original, df_adjusted, columns, num_cycles=10, debug_flag=False, debug_display_flag=False, output_dir="outputs", file_path=""):
     if not columns:
         print("No columns to plot.")
@@ -633,18 +640,32 @@ def plot_original_vs_adjusted(df_original, df_adjusted, columns, num_cycles=10, 
     plt.figure(figsize=(12, 8), constrained_layout=True)
     n_show = min(num_cycles, len(df_original))
     cycles = cycle_values[:n_show]
+    by_target = _use_target_plot_colors(columns)
     colors = plt.cm.tab10(np.linspace(0, 1, len(columns)))
     for idx, column in enumerate(columns):
         raw_data = df_original[column].iloc[:num_cycles].to_numpy()
         adjusted_data = df_adjusted[column].iloc[:num_cycles].to_numpy()
-        plt.plot(cycles, raw_data, label=f'{column} Original', marker='o', linestyle='-', color=colors[idx])
-        plt.plot(cycles, adjusted_data, label=f'{column} Adjusted', marker='x', linestyle='--', color=colors[idx])
+        if by_target:
+            # Both curves keep the Target marker; line style separates Original from Adjusted
+            curve_kwargs = target_curve_kwargs(column)
+            plt.plot(cycles, raw_data, linestyle='-', **curve_kwargs)
+            plt.plot(cycles, adjusted_data, linestyle='--', **curve_kwargs)
+        else:
+            plt.plot(cycles, raw_data, label=f'{column} Original', marker='o', linestyle='-', color=colors[idx])
+            plt.plot(cycles, adjusted_data, label=f'{column} Adjusted', marker='x', linestyle='--', color=colors[idx])
     plt.axhline(y=0, color='gray', linestyle='--', linewidth=0.5)
     plt.gca().xaxis.set_major_locator(MaxNLocator(integer=True))
     plt.xlabel('Cycle')
     plt.ylabel('Fluorescence Value')
     plt.title(f'Original vs Background-Subtracted Fluorescence: First {num_cycles} Cycles (Raw)')
-    plt.legend(bbox_to_anchor=(1.05, 1), loc='upper left', ncol=2 if len(columns) > 10 else 1)
+    if by_target:
+        shared = [
+            Line2D([0], [0], color='0.35', linestyle='-', label='Original'),
+            Line2D([0], [0], color='0.35', linestyle='--', label='Adjusted'),
+        ]
+        target_legend(plt.gca(), columns, shared=shared)
+    else:
+        plt.legend(bbox_to_anchor=(1.05, 1), loc='upper left', ncol=2 if len(columns) > 10 else 1)
     plt.grid(True)
     
     if debug_flag:
@@ -671,16 +692,23 @@ def plot_adjusted_all_cycles(df_adjusted, columns, debug_flag=False, debug_displ
     
     plt.figure(figsize=(12, 8), constrained_layout=True)
     cycles = cycle_values
+    by_target = _use_target_plot_colors(columns)
     colors = plt.cm.tab10(np.linspace(0, 1, len(columns)))
     for idx, column in enumerate(columns):
         adjusted_data = df_adjusted[column].to_numpy()
-        plt.plot(cycles, adjusted_data, label=f'{column}', marker='o', linestyle='-', color=colors[idx])
+        if by_target:
+            plt.plot(cycles, adjusted_data, linestyle='-', **target_curve_kwargs(column))
+        else:
+            plt.plot(cycles, adjusted_data, label=f'{column}', marker='o', linestyle='-', color=colors[idx])
     plt.axhline(y=0, color='gray', linestyle='--', linewidth=0.5)
     plt.gca().xaxis.set_major_locator(MaxNLocator(integer=True))
     plt.xlabel('Cycle')
     plt.ylabel('Fluorescence Value')
     plt.title(f'Background-Subtracted Fluorescence: All Cycles (Raw)')
-    plt.legend(bbox_to_anchor=(1.05, 1), loc='upper left', ncol=2 if len(columns) > 10 else 1)
+    if by_target:
+        target_legend(plt.gca(), columns)
+    else:
+        plt.legend(bbox_to_anchor=(1.05, 1), loc='upper left', ncol=2 if len(columns) > 10 else 1)
     plt.grid(True)
     
     if debug_flag:

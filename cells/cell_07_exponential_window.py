@@ -29,6 +29,7 @@ Inputs:
 - df_fine_tuned: DataFrame with refined fluorescence data (from Cell-5).
 - df_log_refined: DataFrame with log10-transformed refined fluorescence data (from Cell-6).
 - columns_to_fit: List of column names to process (from Cell-2).
+- color_by_target / sample_plot_styles: Optional Target plot colors (from Cell-2); falls back to per-sample colors.
 - amplification_flags: Dictionary from Cell-3 (SNR-based detection), may already have flagged samples.
 - background_params: Dictionary from Cell-3 with per-sample baseline info. For window_tilt/window_shift,
   window_end_cycle constrains the earliest exponential-window start; other adjustment types do not.
@@ -46,6 +47,7 @@ Outputs:
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
 from scipy.stats import linregress
 import os
 import datetime
@@ -308,11 +310,17 @@ def plot_exponential_windows(df_log, columns, steepest_windows, window_size, deb
         
     cycles = np.arange(1, len(df_log) + 1)
     fig, ax = plt.subplots(figsize=(12, 8))
+    check = globals().get('use_target_colors')
+    by_target = bool(callable(check) and check(columns))
+    window_drawn = False
     colors = plt.cm.tab10(np.linspace(0, 1, len(columns)))
     
     for idx, col in enumerate(columns):
         log_data = df_log[col].values
-        ax.plot(cycles, log_data, label=f'{col}', marker='o', linestyle='-', color=colors[idx])
+        if by_target:
+            ax.plot(cycles, log_data, linestyle='-', **target_curve_kwargs(col))
+        else:
+            ax.plot(cycles, log_data, label=f'{col}', marker='o', linestyle='-', color=colors[idx])
 
         if isinstance(steepest_windows[col], dict):
             start = steepest_windows[col]['start_cycle'] - 1  # Convert to 0-based index
@@ -323,6 +331,7 @@ def plot_exponential_windows(df_log, columns, steepest_windows, window_size, deb
                 ax.plot(window_cycles, regression_line, 
                         label=f'{col} Best Window (R²={steepest_windows[col]["r_squared"]:.4f})', 
                         linestyle='--', color='red', linewidth=2)
+                window_drawn = True
 
     ax.axhline(y=0, color='gray', linestyle='--', linewidth=0.5)
     ax.set_xlabel('Cycle')
@@ -331,7 +340,11 @@ def plot_exponential_windows(df_log, columns, steepest_windows, window_size, deb
     ax.grid(True)
 
     # Place legend outside without squishing the plot area
-    ax.legend(bbox_to_anchor=(1.02, 1), loc='upper left')
+    if by_target:
+        shared = [Line2D([0], [0], linestyle='--', color='red', linewidth=2, label='Best Window')] if window_drawn else []
+        target_legend(ax, columns, shared=shared)
+    else:
+        ax.legend(bbox_to_anchor=(1.02, 1), loc='upper left')
     fig.subplots_adjust(right=0.75)
 
     # Debug output: Save the plot

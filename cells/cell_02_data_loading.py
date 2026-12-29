@@ -24,11 +24,17 @@ Outputs:
 - columns_to_fit: List of column names with fluorescence data to process in subsequent cells.
 - sample_targets: Dict mapping each fluorescence column → Target name (RDML/RDES when present;
   `"unknown"` for generic CSV or missing target metadata). Does not alter the fluorescence DF shape.
+- color_by_target: True when at least one sample has a named Target; False for all-unknown input (CSV),
+  which keeps the original per-sample plot colors and legends.
+- target_colors / target_markers: Dicts mapping each Target → plot color / marker shape.
+- sample_colors / sample_plot_styles: Dicts mapping each sample → its Target's plot color / style.
+  Assigned once here and reused by the multi-sample plots in Cells 3, 6, 7, 8, and 10.
 - (Optional, Debug): Save the raw data plot as a PNG file.
 """
 
 import pandas as pd
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
 import numpy as np
 import os
 import datetime
@@ -334,6 +340,123 @@ print(df[columns_to_fit].head().to_string(index=True))
 print("\nMaximum Fluorescence per Sample (Across All Rows):")
 print(df[columns_to_fit].max().round(2).to_string())
 
+# ============ Target-based plot colors (shared by later cells) ============
+# Plotting only; nothing here affects the analysis.
+
+TARGET_PALETTE = (
+    '#0072B2',  # Blue
+    '#E69F00',  # Amber
+    '#009E73',  # Green
+    '#CC79A7',  # Mauve
+    '#7B3FBF',  # Violet
+    '#7FA31A',  # Olive green
+    '#9A5B2E',  # Brown
+    '#3FB6D9',  # Sky blue
+)
+# Each pass through the palette uses the next marker shape (and line style for Cell-10 model lines)
+TARGET_MARKERS = ('o', 's', '^', 'v', 'p', 'h', '<', '>', 'P', 'X', '*')
+TARGET_MODEL_LINESTYLES = ('-', '-.', '--', ':')
+UNKNOWN_TARGET_COLOR = '#A6A6A6'
+UNKNOWN_TARGET_ALPHA = 0.75
+
+def _assign_target_plot_styles(columns, targets):
+    """Assign one color/marker per Target in order of first appearance; unknown is gray and last."""
+    sample_target = {str(c): (targets.get(str(c), 'unknown') or 'unknown') for c in columns}
+    named = []
+    for t in sample_target.values():
+        if t != 'unknown' and t not in named:
+            named.append(t)
+    if not named:
+        return False, {}, {}, {}, {}
+
+    styles = {}
+    for i, t in enumerate(named):
+        pass_idx, color_idx = divmod(i, len(TARGET_PALETTE))
+        styles[t] = {
+            'target': t,
+            'color': TARGET_PALETTE[color_idx],
+            'marker': TARGET_MARKERS[pass_idx % len(TARGET_MARKERS)],
+            'model_linestyle': TARGET_MODEL_LINESTYLES[pass_idx % len(TARGET_MODEL_LINESTYLES)],
+            'unknown': False,
+        }
+    if 'unknown' in sample_target.values():
+        styles['unknown'] = {
+            'target': 'unknown',
+            'color': UNKNOWN_TARGET_COLOR,
+            'marker': 'o',
+            'model_linestyle': '-',
+            'unknown': True,
+        }
+    colors_by_target = {t: s['color'] for t, s in styles.items()}
+    markers_by_target = {t: s['marker'] for t, s in styles.items()}
+    styles_by_sample = {c: styles[t] for c, t in sample_target.items()}
+    colors_by_sample = {c: s['color'] for c, s in styles_by_sample.items()}
+    return True, colors_by_target, markers_by_target, colors_by_sample, styles_by_sample
+
+color_by_target, target_colors, target_markers, sample_colors, sample_plot_styles = _assign_target_plot_styles(
+    columns_to_fit, sample_targets
+)
+
+def use_target_colors(columns):
+    """True when Target coloring applies to every column in this plot."""
+    if not color_by_target or not columns:
+        return False
+    current = globals().get('sample_targets') or {}
+    for c in columns:
+        style = sample_plot_styles.get(str(c))
+        if style is None or style['target'] != (current.get(str(c), 'unknown') or 'unknown'):
+            return False
+    return True
+
+def target_curve_kwargs(column, alpha=None):
+    """Color and marker for one sample's curve; unknown samples use open, fainter markers."""
+    style = sample_plot_styles[str(column)]
+    kwargs = {'color': style['color'], 'marker': style['marker']}
+    if style['unknown']:
+        kwargs.update(markerfacecolor='none', markeredgecolor=style['color'],
+                      alpha=(1.0 if alpha is None else alpha) * UNKNOWN_TARGET_ALPHA)
+    elif alpha is not None:
+        kwargs['alpha'] = alpha
+    return kwargs
+
+def target_model_kwargs(column, alpha=0.9):
+    """Style for one sample's Cell-10 model line (dash-dot on the second palette pass)."""
+    style = sample_plot_styles[str(column)]
+    kwargs = {'color': style['color'], 'linestyle': style['model_linestyle'], 'alpha': alpha}
+    if style['unknown']:
+        kwargs.update(marker=style['marker'], markerfacecolor='none', markeredgecolor=style['color'],
+                      markersize=5, markevery=5, alpha=alpha * UNKNOWN_TARGET_ALPHA)
+    return kwargs
+
+def target_legend_handles(columns, model_lines=False):
+    """One legend entry per Target present in this plot, with its sample count; unknown last."""
+    counts = {}
+    for c in columns:
+        t = sample_plot_styles[str(c)]['target']
+        counts[t] = counts.get(t, 0) + 1
+    handles = []
+    for t in target_colors:
+        if t not in counts:
+            continue
+        sample = next(c for c in columns if sample_plot_styles[str(c)]['target'] == t)
+        if model_lines:
+            kwargs = target_model_kwargs(sample)
+            kwargs.pop('markevery', None)
+            kwargs['linewidth'] = 2
+        else:
+            kwargs = target_curve_kwargs(sample)
+            kwargs.update(linestyle='-', markersize=6)
+        handles.append(Line2D([0], [0], label=f"{t} (n={counts[t]})", **kwargs))
+    return handles
+
+def target_legend(ax, columns, shared=(), model_lines=False, **legend_kwargs):
+    """Draw the Target legend followed by shared overlay/style entries."""
+    handles = target_legend_handles(columns, model_lines=model_lines) + list(shared)
+    legend_kwargs.setdefault('loc', 'upper left')
+    legend_kwargs.setdefault('bbox_to_anchor', (1.02, 1))
+    legend_kwargs.setdefault('ncol', 2 if len(handles) > 16 else 1)
+    return ax.legend(handles=handles, **legend_kwargs)
+
 # Plot the raw fluorescence data
 def plot_raw_data(df, columns, debug_flag=False, debug_display_flag=False, output_dir="outputs", file_path=""):
     """
@@ -358,16 +481,24 @@ def plot_raw_data(df, columns, debug_flag=False, debug_display_flag=False, outpu
     fig_size = (12, 8) if len(columns) <= 10 else (15, 10)
     plt.figure(figsize=fig_size, constrained_layout=True)
     cycles = df.index.values  # Use the DataFrame index as cycles
-    colors = plt.cm.tab10(np.linspace(0, 1, len(columns)))
+    by_target = use_target_colors(columns)
+    if by_target:
+        for column in columns:
+            plt.plot(cycles, df[column], linestyle='-', **target_curve_kwargs(column))
+    else:
+        colors = plt.cm.tab10(np.linspace(0, 1, len(columns)))
 
-    for idx, column in enumerate(columns):
-        plt.plot(cycles, df[column], label=column, marker='o', linestyle='-', color=colors[idx])
+        for idx, column in enumerate(columns):
+            plt.plot(cycles, df[column], label=column, marker='o', linestyle='-', color=colors[idx])
 
     plt.axhline(y=0, color='gray', linestyle='--', linewidth=0.5)
     plt.xlabel('Cycle')
     plt.ylabel('Fluorescence Value')
     plt.title('Raw Fluorescence Data: All Cycles')
-    plt.legend(bbox_to_anchor=(1.05, 1), loc='upper left', ncol=2 if len(columns) > 10 else 1)
+    if by_target:
+        target_legend(plt.gca(), columns)
+    else:
+        plt.legend(bbox_to_anchor=(1.05, 1), loc='upper left', ncol=2 if len(columns) > 10 else 1)
     plt.grid(True)
 
     if debug_flag:
@@ -389,4 +520,4 @@ if columns_to_fit:
 else:
     print("No columns to plot.")
 
-# Outputs: df, columns_to_fit, sample_targets
+# Outputs: df, columns_to_fit, sample_targets, color_by_target, target_colors, target_markers, sample_colors, sample_plot_styles

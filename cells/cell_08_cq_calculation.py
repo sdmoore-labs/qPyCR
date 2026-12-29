@@ -26,6 +26,7 @@ Inputs:
 - df_fine_tuned: DataFrame with refined fluorescence data (from Cell-5).
 - df_log_refined: DataFrame with log10-transformed refined fluorescence data (from Cell-6).
 - columns_to_fit: List of column names to process (from Cell-2).
+- color_by_target / sample_plot_styles: Optional Target plot colors (from Cell-2); falls back to per-sample colors.
 - steepest_windows: Dictionary with steepest window details per column (from Cell-7).
 - amplification_flags: Dictionary indicating if each sample showed substantial amplification (from Cell-3/Cell-7).
 - file_path: String, path to the qPCR data file (from Cell-1).
@@ -314,7 +315,7 @@ def _zoom_y_limits(columns, steepest_windows, window_size, threshold_log, cq_val
 
 def _plot_one_panel(ax, df_fine_tuned, df_log_refined, columns, threshold_log,
                     steepest_windows, num_cycles, window_size, colors,
-                    zoom=False, cq_values_local=None):
+                    zoom=False, cq_values_local=None, by_target=False):
     cycles_full = np.arange(1, num_cycles + 1)
     y_vals = []
     cq_marks = []  # (cq_x, color)
@@ -329,17 +330,16 @@ def _plot_one_panel(ax, df_fine_tuned, df_log_refined, columns, threshold_log,
         log_positive = log_data[positive_mask]
 
         if len(cycles_positive) > 0:
+            curve_kwargs = target_curve_kwargs(column, alpha=0.9) if by_target else dict(marker='o', color=color, alpha=0.9)
             ax.plot(
                 cycles_positive,
                 log_positive,
                 label=column,
-                marker='o',
                 markersize=3.5 if len(columns) > 10 else 5,
                 linestyle='-',
                 linewidth=1.0,
-                color=color,
-                alpha=0.9,
                 zorder=2,
+                **curve_kwargs,
             )
             y_vals.extend(log_positive.tolist())
         else:
@@ -432,9 +432,16 @@ def _plot_one_panel(ax, df_fine_tuned, df_log_refined, columns, threshold_log,
     return [c for c, _ in cq_marks]
 
 
-def _compact_legend(ax, n_samples, zoom=False):
+def _compact_legend(ax, n_samples, zoom=False, target_columns=None):
     """Sample curves + a few style proxies; avoid one legend entry per window line."""
     handles, labels = ax.get_legend_handles_labels()
+    if target_columns is not None:
+        # One entry per Target, then the threshold line
+        threshold = [(h, lab) for h, lab in zip(handles, labels) if lab.startswith('Threshold (Log10')]
+        target_handles = target_legend_handles(target_columns)
+        handles = target_handles + [h for h, _ in threshold]
+        labels = [h.get_label() for h in target_handles] + [lab for _, lab in threshold]
+        n_samples = len(target_handles)
     seen = set()
     compact_h, compact_l = [], []
     for h, lab in zip(handles, labels):
@@ -523,7 +530,9 @@ def plot_log_with_threshold(
         print(f"Unknown view '{view}'; falling back to 'full'.")
         view = "full"
 
-    colors = _sample_colors(len(columns))
+    check = globals().get('use_target_colors')
+    by_target = bool(callable(check) and check(columns))
+    colors = [sample_colors[str(c)] for c in columns] if by_target else _sample_colors(len(columns))
     fig, ax = plt.subplots(figsize=(12, 7.5), constrained_layout=True)
     _plot_one_panel(
         ax,
@@ -537,12 +546,13 @@ def plot_log_with_threshold(
         colors,
         zoom=(view == "zoom"),
         cq_values_local=cq_values,
+        by_target=by_target,
     )
     if view == "zoom":
         fig.suptitle('Log10 refined data — Cq check (zoomed)', fontsize=12, y=1.02)
     else:
         fig.suptitle('Log10 refined data — Cq = regression × threshold', fontsize=12, y=1.02)
-    _compact_legend(ax, len(columns), zoom=(view == "zoom"))
+    _compact_legend(ax, len(columns), zoom=(view == "zoom"), target_columns=columns if by_target else None)
 
     # Save when requested (debug/eval caller sets debug_flag True for the figure to save)
     if debug_flag:

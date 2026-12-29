@@ -3,7 +3,7 @@
 [![Binder](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/sdmoore-labs/qPyCR/HEAD?labpath=notebooks%2FqPyCR_v_current.ipynb)
 
 qPyCR is a notebook‑first qPCR analysis workflow that implements global data fitting using a recursive PCR model.  
-It accepts raw, unadjusted CSV, RDES (TSV), or RDML data and produces Cq, Seed, Max, KD, and Max/KD outputs.
+It accepts raw, unadjusted CSV (.csv), RDES (.tsv), and RDML (.rdml) inputs (not platform-corrected) and reports max/KD (performance), Cq, and Seed for each sample.
 
 ### Example Outputs
 

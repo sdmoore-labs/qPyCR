@@ -18,6 +18,7 @@ Inputs:
 - seed_guesses: Dictionary with seed guesses from Cell-9.
 - df_fine_tuned: DataFrame with refined fluorescence data (from Cell-5); index = cycle numbers.
 - columns_to_fit: List of column names to process (from Cell-2).
+- color_by_target / sample_plot_styles: Optional Target plot colors (from Cell-2); falls back to per-sample colors.
 - file_path: String, path to the qPCR data file (from Cell-1).
 - debug_flag: True or False, indicating Debug mode (from Cell-1).
 - debug_display_flag: True or False, indicating Debug plot display (from Cell-1).
@@ -35,6 +36,7 @@ import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.ticker import MaxNLocator
+from matplotlib.lines import Line2D
 import os
 import datetime
 from scipy.optimize import minimize_scalar
@@ -360,6 +362,9 @@ def plot_global_fitting_models(seed_optimized_dict, fitted_params, df_fine_tuned
         return
 
     fig, ax = plt.subplots(figsize=(12, 8))
+    check = globals().get('use_target_colors')
+    by_target = bool(callable(check) and check(list(seed_optimized_dict)))
+    plotted = []
     for col, seed_opt in seed_optimized_dict.items():
         if seed_opt is None:
             continue
@@ -377,14 +382,23 @@ def plot_global_fitting_models(seed_optimized_dict, fitted_params, df_fine_tuned
         modeled = propagate_model_from_seed(seed_opt, max_val, KD, max_cycle)
         
         ax.plot(observed_cycles, observed, 'ko', markersize=3, alpha=0.6, label=f"{col} Observed")
-        ax.plot(model_cycles, modeled, linewidth=2, alpha=0.9, label=f"{col} Model")
+        if by_target:
+            ax.plot(model_cycles, modeled, linewidth=2, **target_model_kwargs(col, alpha=0.9))
+            plotted.append(col)
+        else:
+            ax.plot(model_cycles, modeled, linewidth=2, alpha=0.9, label=f"{col} Model")
 
     ax.set_xlabel('Cycle')
     ax.set_ylabel('Fluorescence Value')
     ax.set_title('Global Fitting Plot (Optimized Models + Observed)')
     ax.grid(True)
     _integer_cycle_ticks(ax)
-    ax.legend(bbox_to_anchor=(1.02, 1), loc='upper left')
+    if by_target and plotted:
+        observed_proxy = Line2D([0], [0], color='k', marker='o', markersize=3, alpha=0.6,
+                                linestyle='None', label='Observed')
+        target_legend(ax, plotted, shared=[observed_proxy], model_lines=True, handlelength=3.5)
+    else:
+        ax.legend(bbox_to_anchor=(1.02, 1), loc='upper left')
     fig.subplots_adjust(right=0.75)
 
     if save_plot:
