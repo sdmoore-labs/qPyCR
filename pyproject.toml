@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qpycr"
-version = "1.4.0"
+version = "1.5.0"
 description = "qPCR Analysis with Recursive PCR Model for robust quantification"
 readme = "README.md"
 license = {text = "MIT"}
@@ -61,9 +61,12 @@ Documentation = "https://github.com/sdmoore-labs/qPyCR#readme"
 Repository = "https://github.com/sdmoore-labs/qPyCR"
 Issues = "https://github.com/sdmoore-labs/qPyCR/issues"
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["qpycr*"]
+[tool.setuptools]
+packages = ["qpycr", "qpycr.cells"]
+
+# Bundle the notebook cell sources so the package runs the same pipeline.
+[tool.setuptools.package-dir]
+"qpycr.cells" = "cells"
 
 [tool.setuptools.package-data]
 qpycr = ["*.md"]

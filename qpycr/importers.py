@@ -48,10 +48,13 @@ def import_rdes(file_path: Union[str, Path],
         sample_type_filter: Only include rows with this sample type (e.g., "unkn")
     
     Returns:
-        DataFrame with Cycle as index and samples as columns
+        DataFrame with Cycle as index and samples as columns.
+        Target metadata is attached as ``df.attrs['sample_targets']``
+        (column name → Target string, or ``"unknown"`` if missing).
         
     Example:
         df = import_rdes("RDES_data.tsv")
+        targets = df.attrs.get('sample_targets', {})
         # Then use with qPyCR:
         from qpycr import analyze
         # Save to CSV first, or use the analyzer directly
@@ -99,7 +102,7 @@ def import_rdes(file_path: Union[str, Path],
     
     # Determine sample names
     if use_well_as_sample and well_column in filtered_df.columns:
-        sample_names = filtered_df[well_column].values
+        sample_names = list(filtered_df[well_column].values)
     elif sample_column in filtered_df.columns:
         # Combine sample and well if samples are not unique
         if filtered_df[sample_column].duplicated().any():
@@ -110,13 +113,24 @@ def import_rdes(file_path: Union[str, Path],
                 sample_names = [f"{s}_{i}" for i, s in 
                                enumerate(filtered_df[sample_column])]
         else:
-            sample_names = filtered_df[sample_column].values
+            sample_names = list(filtered_df[sample_column].values)
     else:
         # Fall back to well positions or index
         if well_column in filtered_df.columns:
-            sample_names = filtered_df[well_column].values
+            sample_names = list(filtered_df[well_column].values)
         else:
             sample_names = [f"Sample_{i}" for i in range(len(filtered_df))]
+    sample_names = [str(s) for s in sample_names]
+
+    # Carry Target column when present
+    if 'Target' in filtered_df.columns:
+        targets = [
+            str(t).strip() if pd.notna(t) and str(t).strip() else 'unknown'
+            for t in filtered_df['Target']
+        ]
+    else:
+        targets = ['unknown'] * len(sample_names)
+    sample_targets = dict(zip(sample_names, targets))
     
     # Extract fluorescence data and transpose
     fluor_data = filtered_df[cycle_col_names].values.T
@@ -128,6 +142,7 @@ def import_rdes(file_path: Union[str, Path],
         columns=sample_names
     )
     output_df.index.name = "Cycle"
+    output_df.attrs['sample_targets'] = sample_targets
     
     min_cycle = min(cycle_numbers)
     max_cycle = max(cycle_numbers)
@@ -137,6 +152,8 @@ def import_rdes(file_path: Union[str, Path],
         print(f"Note: Data starts at cycle {min_cycle} (preserving original cycle numbers)")
     print(f"Samples: {', '.join(str(s) for s in output_df.columns[:5])}"
           f"{'...' if len(output_df.columns) > 5 else ''}")
+    n_known = sum(1 for t in sample_targets.values() if t != 'unknown')
+    print(f"Targets: {n_known}/{len(sample_targets)} samples have Target metadata")
     
     return output_df
 
@@ -155,10 +172,13 @@ def import_rdml(file_path: Union[str, Path],
                      If False, use sample_target names (may have duplicates for replicates).
     
     Returns:
-        DataFrame with Cycle as index and samples/wells as columns
+        DataFrame with Cycle as index and samples/wells as columns.
+        Target metadata is attached as ``df.attrs['sample_targets']``
+        (column name → ``<tar>`` id, or ``"unknown"`` if missing).
         
     Example:
         df = import_rdml("data.rdml")
+        targets = df.attrs.get('sample_targets', {})  # e.g. {"94": "GPR15"}
     """
     file_path = Path(file_path)
     
@@ -169,6 +189,7 @@ def import_rdml(file_path: Union[str, Path],
     ns = {'rdml': 'http://www.rdml.org'}
     
     wells_data = {}
+    sample_targets: Dict[str, str] = {}
     max_cycles = 0
     min_cycles = float('inf')
     
@@ -207,7 +228,7 @@ def import_rdml(file_path: Union[str, Path],
                         datas = react.findall('rdml:data', ns)
                         
                         for data in datas:
-                            # Get target reference (for multiplexed wells)
+                            # Get target reference (always retained in sample_targets)
                             tar_elem = data.find('rdml:tar', ns)
                             target = tar_elem.get('id') if tar_elem is not None else ''
                             
@@ -218,10 +239,10 @@ def import_rdml(file_path: Union[str, Path],
                                 if len(datas) > 1 and target:
                                     well_name = f"{react_id}_{target}"
                                 else:
-                                    well_name = react_id
+                                    well_name = str(react_id)
                             else:
                                 # Use sample_target (may have replicates)
-                                well_name = f"{sample_id}_{target}" if target else sample_id
+                                well_name = f"{sample_id}_{target}" if target else str(sample_id)
                             
                             # Get amplification data points
                             adps = data.findall('rdml:adp', ns)
@@ -243,6 +264,7 @@ def import_rdml(file_path: Union[str, Path],
                             
                             if cycles:
                                 wells_data[well_name] = {'cycles': cycles, 'fluor': fluor}
+                                sample_targets[well_name] = target if target else 'unknown'
                                 max_cycles = max(max_cycles, max(cycles))
                                 min_cycles = min(min_cycles, min(cycles))
         
@@ -261,11 +283,15 @@ def import_rdml(file_path: Union[str, Path],
         series = pd.Series(index=data['cycles'], data=data['fluor'])
         output_df[well_name] = series.reindex(all_cycles)
     
+    output_df.attrs['sample_targets'] = sample_targets
+    
     print(f"Imported RDML file: {len(output_df)} cycles (range {int(min_cycles)}-{int(max_cycles)}), {len(output_df.columns)} wells")
     if min_cycles != 1:
         print(f"Note: Data starts at cycle {int(min_cycles)} (preserving original cycle numbers)")
     print(f"Wells: {', '.join(str(s) for s in output_df.columns[:5])}"
           f"{'...' if len(output_df.columns) > 5 else ''}")
+    n_known = sum(1 for t in sample_targets.values() if t != 'unknown')
+    print(f"Targets: {n_known}/{len(sample_targets)} wells have Target metadata")
     
     return output_df
 

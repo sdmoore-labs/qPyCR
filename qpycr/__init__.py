@@ -15,6 +15,8 @@ Usage:
         qpycr data.csv                    # Basic analysis
         qpycr data.csv -e                 # With evaluation outputs
         qpycr data.csv -d                 # With debug outputs
+        qpycr data.tsv                    # RDES input
+        qpycr data.rdml                   # RDML input
     
     Python API:
         from qpycr import analyze
@@ -26,7 +28,7 @@ Usage:
         df = import_rdml("data.rdml")  # uses built-in XML parsing
 """
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 __author__ = "Sean D. Moore"
 __email__ = "sean.moore@ucf.edu"
 __license__ = "MIT"

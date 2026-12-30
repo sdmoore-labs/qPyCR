@@ -7,11 +7,17 @@ Usage:
     qpycr data.csv -d             # With debug outputs
     qpycr data.csv -o results/    # Custom output directory
     qpycr data.csv --no-baseline  # Skip baseline correction (for pre-adjusted data)
+    qpycr data.tsv                # RDES input
+    qpycr data.rdml               # RDML input
 """
 
 import argparse
+import os
 import sys
 from pathlib import Path
+
+# Plots are written to files, so use a non-interactive backend by default.
+os.environ.setdefault('MPLBACKEND', 'Agg')
 
 from . import __version__
 from .analyzer import analyze
@@ -28,7 +34,7 @@ def main():
     parser.add_argument(
         'file',
         type=str,
-        help='Path to qPCR data file (CSV format with Cycle column)'
+        help='Path to raw qPCR data file (CSV with Cycle column, RDES .tsv, or RDML .rdml)'
     )
     
     parser.add_argument(
@@ -65,6 +71,20 @@ def main():
         dest='no_baseline',
         help='Skip baseline correction (use when providing pre-adjusted data)'
     )
+
+    parser.add_argument(
+        '--no-baseline-tilt',
+        action='store_true',
+        dest='no_baseline_tilt',
+        help='Use shift-only linear baseline correction (keep the baseline slope)'
+    )
+
+    parser.add_argument(
+        '--no-baseline-window',
+        action='store_true',
+        dest='no_baseline_window',
+        help='Use the dynamic-linear baseline fallback and skip the baseline-window method'
+    )
     
     parser.add_argument(
         '-v', '--version',
@@ -86,7 +106,9 @@ def main():
             debug_flag=args.debug_flag,
             output_dir=args.output_dir,
             verbose=not args.quiet,
-            adjust_baseline=not args.no_baseline
+            adjust_baseline=not args.no_baseline,
+            apply_baseline_tilt=not args.no_baseline_tilt,
+            use_baseline_window=not args.no_baseline_window
         )
         
         if results is not None:
